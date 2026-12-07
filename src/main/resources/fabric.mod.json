@@ -1,0 +1,31 @@
+{
+	"schemaVersion": 1,
+	"id": "virtualplayer",
+	"version": "${version}",
+	"name": "Virtual Player",
+	"description": "Server-side Fabric mod that creates and drives command-controlled virtual players on a dedicated Minecraft server.",
+	"authors": [
+		"oolongmen-labs"
+	],
+	"contact": {
+		"homepage": "https://github.com/oolongmen-labs/virtual-player",
+		"sources": "https://github.com/oolongmen-labs/virtual-player",
+		"issues": "https://github.com/oolongmen-labs/virtual-player/issues"
+	},
+	"license": "MIT",
+	"environment": "server",
+	"entrypoints": {
+		"main": [
+			"com.oolongmen.virtualplayer.VirtualPlayerMod"
+		]
+	},
+	"mixins": [
+		"virtualplayer.mixins.json"
+	],
+	"depends": {
+		"fabricloader": ">=0.16.10",
+		"minecraft": "~1.20.1",
+		"java": ">=17",
+		"fabric-api": "*"
+	}
+}
