@@ -11,8 +11,8 @@ import org.slf4j.LoggerFactory;
 /**
  * 模组入口（服务端专用）。
  *
- * <p>当前阶段仅搭建框架：注册命令与注册表占位，虚拟玩家的创建、持久化与命令调度
- * 在后续迭代中补齐。</p>
+ * <p>虚拟玩家由管理员通过 {@code /vp} 命令创建、查询与驱动；本类只负责
+ * 注册表与命令的初始化挂载。</p>
  */
 public class VirtualPlayerMod implements ModInitializer {
 	public static final String MOD_ID = "virtualplayer";
@@ -24,6 +24,6 @@ public class VirtualPlayerMod implements ModInitializer {
 		VirtualPlayerRegistry.init();
 		VirtualPlayerCommand.register();
 
-		LOGGER.info("Virtual Player mod loaded (framework stage).");
+		LOGGER.info("Virtual Player mod loaded (server-side, Minecraft 1.20.1).");
 	}
 }
