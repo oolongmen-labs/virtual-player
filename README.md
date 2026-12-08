@@ -17,6 +17,8 @@
 | `/vp player <名称>` | 查询该虚拟玩家的血量、饥饿值、经验等级、游戏模式、位置与 OP 状态。 |
 | `/vp exec <名称> <命令...>` | 以该虚拟玩家自身的命令来源执行命令，等效于在它的聊天框里输入，例如 `/vp exec Steve tp 100 64 200`。 |
 | `/vp remove <名称>` | 彻底移除虚拟玩家：下线实体、清除 OP、删除对应 playerdata 存档（`.dat` / `.dat_old`），并注销内存注册表与持久化索引。 |
+| `/vp info block <名称> <x y z>` | 查询指定位置方块数据：方块 ID、状态属性、亮度、是否空气；存在方块实体时附带其 NBT。坐标支持绝对坐标与相对坐标，`~` / `~<偏移>` 以该虚拟玩家当前位置为锚点（`~ ~ ~` 即玩家所在方块）。 |
+| `/vp info entity <名称> <实体UUID>` | 按 UUID 查询实体数据：实体类型、显示名、位置与维度、是否玩家、生物血量；并附带实体 NBT。先在锚点玩家所在世界查找，找不到再遍历全服其他维度兜底。 |
 
 **重名规则**：虚拟玩家可以与真人玩家同名（两者 UUID 派生方式不同，存档互不覆盖）；仅禁止虚拟玩家之间重名。创建时若与既有虚拟玩家同名，本次创建不执行并提示重名。
 
@@ -32,7 +34,8 @@
 3. **身份与 UUID**：名称须为 3–16 位字母/数字/下划线；UUID 由 `virtualplayer:<名称>` 确定性派生（命名空间隔离），与真人 UUID 派生方式不同，互不覆盖存档；仅拦截虚拟之间重名，允许与在线真人同名。
 4. **权限与命令调度**：`exec` 取虚拟玩家的 `ServerCommandSource`，经原版命令解析器执行传入命令字符串，结果回传给管理员。
 5. **显示前缀**：覆写 `getName()` / `getDisplayName()` / `getPlayerListName()` 返回带蓝色 `[VP]` 前缀的文本，并设置可见实体自定义名作为头顶名牌；原始 profile 名不变。
-6. **数据存储**：
+6. **环境感知与坐标解析**：`info block` 经 `ServerWorld#getBlockState` 读取方块状态，输出注册表 ID、`StateHolder#getEntries()` 状态属性、亮度与空气判定，方块实体走 `BlockEntity#createNbt()`；`info entity` 按 UUID 在各 `ServerWorld#getEntity` 查找，输出类型、名称、位置、血量与 `Entity#writeNbt`。相对坐标（`~` / `~偏移`）由 `RelPos` 以虚拟玩家位置为锚点自行解析（原版 `StringArgumentType` 的未引号字符集不收 `~`，故坐标合并为一个贪婪字符串后按空格拆分），方块坐标向下取整。
+7. **数据存储**：
    - 玩家本体（血量、背包、位置等）走原版序列化，落盘到 `world/playerdata/<uuid>.dat`；
    - 模组侧索引 `virtualplayer/index.json` 记录 `name` / `uuid` / `createdAt` / `virtual` 标记，用于区分虚拟玩家与真人玩家，并为后续重启还原提供依据。
 
@@ -48,6 +51,9 @@
 | 同名虚拟玩家拦截 | 对已存在的 `Alice` 再次 `vp create Alice` | 提示“同名虚拟玩家已存在”，本次创建不执行，在线列表仍只有一名。 |
 | 名称前缀显示 | 观察加入消息、`/list` 与命令回显 | 显示为蓝色 `[VP] Alice`；原始 profile 名仍为 `Alice`。 |
 | 彻底移除虚拟玩家 | `vp remove Bob` | 在线列表归零、查询提示未找到；`playerdata/` 下 `.dat` 与 `.dat_old` 均删除，索引为 `[]`，OP 列表清空。 |
+| 方块信息（绝对 / 相对 / 偏移） | `vp info block Alice 0 -61 0`、`vp info block Alice ~ ~ ~`、`vp info block Alice ~ ~-1 ~` | 绝对与相对坐标均定位到地面 `minecraft:grass_block`；`~ ~ ~` 锚定玩家所在方块，`~ ~-1 ~` 定位脚下方块；输出属性 `snowy=false`、亮度 0、空气判定。 |
+| 实体信息（玩家分支） | `vp info entity Alice <Alice UUID>` | 类型 `minecraft:player`、名称带 `[VP]` 前缀、位置、`Is player: true`、血量 20.0/20.0，并输出完整玩家 NBT。 |
+| 实体信息（生物分支） | 先 `summon zombie 1 -61 1`，取 UUID 后 `vp info entity Alice <zombie UUID>` | 类型 `minecraft:zombie`、名称 `Zombie`、位置、`Is player: false`、当前血量与完整实体 NBT；非法 UUID、不存在实体、坐标段数不足均有友好报错。 |
 
 > 实测提示：悬空高度（无地面）处生成的僵尸会坠落消失导致不掉血；攻击验证需在有地面的出生点旁生成僵尸。
 
@@ -70,7 +76,8 @@ virtual-player/
 └── src/main/
     ├── java/com/oolongmen/virtualplayer/
     │   ├── VirtualPlayerMod.java            # 模组入口（注册表 + 命令初始化）
-    │   ├── command/VirtualPlayerCommand.java # Brigadier 命令树 vp create/player/exec/remove
+    │   ├── command/VirtualPlayerCommand.java # Brigadier 命令树 vp create/player/exec/remove/info
+    │   ├── command/RelPos.java               # 相对/绝对坐标解析（~ 锚定虚拟玩家）
     │   ├── player/
     │   │   ├── VirtualPlayer.java           # 继承 ServerPlayerEntity 的虚拟玩家实体（带 [VP] 前缀）
     │   │   ├── VirtualPlayerConnection.java # 空实现的假 ClientConnection
@@ -104,6 +111,9 @@ virtual-player/
 - [x] 重名规则：允许与真人同名，仅拦截虚拟之间重名
 - [x] 蓝色 `[VP]` 前缀覆盖聊天 / Tab 列表 / 进出与死亡消息 / 命令回显
 - [x] `vp remove` 彻底移除：下线、去 OP、删存档与索引记录
+- [x] `vp info block` 方块数据查询（ID / 状态属性 / 亮度 / 空气 / 方块实体 NBT）
+- [x] `vp info entity` 实体数据查询（类型 / 名称 / 位置 / 血量 / 实体 NBT）
+- [x] 相对坐标 `~` / `~偏移` 锚定虚拟玩家位置，支持绝对坐标与偏移解析
 - [ ] 重启后自动还原在线虚拟玩家（索引读取钩子接线）
 - [ ] 原版命令兼容补测（`kill`、`op`、`tp`、`gamemode` 全链路回归）
 - [ ] 皮肤与外观适配（后续）
