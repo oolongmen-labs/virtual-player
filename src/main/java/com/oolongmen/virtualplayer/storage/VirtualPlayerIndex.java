@@ -53,6 +53,12 @@ public final class VirtualPlayerIndex {
 		save(server);
 	}
 
+	/** 移除虚拟玩家后摘除索引记录并落盘。 */
+	public static void remove(MinecraftServer server, UUID uuid) {
+		ENTRIES.remove(uuid);
+		save(server);
+	}
+
 	private static Path indexFile(MinecraftServer server) {
 		Path root = server.getRunDirectory().toPath();
 		return root.resolve(DIRECTORY).resolve(FILE_NAME);
