@@ -11,6 +11,7 @@ import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityType;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.registry.Registries;
@@ -22,13 +23,17 @@ import net.minecraft.server.world.ServerWorld;
 import net.minecraft.state.property.Property;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
+import net.minecraft.util.TypeFilter;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.world.World;
 
 import com.oolongmen.virtualplayer.player.VirtualPlayer;
 import com.oolongmen.virtualplayer.player.VirtualPlayerFactory;
 import com.oolongmen.virtualplayer.player.VirtualPlayerRegistry;
 
+import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -43,6 +48,7 @@ import java.util.UUID;
  *   <li>{@code /vp remove <name>}：彻底移除虚拟玩家（下线、去 OP、删存档、注销索引）；</li>
  *   <li>{@code /vp info block <name> <x y z>}：查询指定位置方块数据（{@code ~} 锚定该虚拟玩家）；</li>
  *   <li>{@code /vp info entity <name> <uuid>}：按 UUID 查询实体数据。</li>
+ *   <li>{@code /vp info around <name> <radius> [type]}：查询周围一定范围内的实体，可按种类过滤。</li>
  * </ul>
  *
  * <p>所有模组命令要求调用者具备 OP 权限（权限等级 2 起步）。</p>
@@ -105,6 +111,13 @@ public final class VirtualPlayerCommand {
 				.then(CommandManager.argument("name", StringArgumentType.word())
 						.then(CommandManager.argument("uuid", StringArgumentType.word())
 								.executes(VirtualPlayerCommand::infoEntity))));
+
+		info.then(CommandManager.literal("around")
+				.then(CommandManager.argument("name", StringArgumentType.word())
+						.then(CommandManager.argument("radius", StringArgumentType.word())
+								.executes(VirtualPlayerCommand::infoAround)
+								.then(CommandManager.argument("type", StringArgumentType.greedyString())
+										.executes(VirtualPlayerCommand::infoAroundTyped)))));
 
 		return info;
 	}
@@ -318,5 +331,104 @@ public final class VirtualPlayerCommand {
 			source.sendFeedback(() -> Text.literal("实体 NBT / Entity NBT: " + nbt), false);
 		}
 		return 1;
+	}
+
+	private static int infoAround(CommandContext<ServerCommandSource> ctx) {
+		return aroundEntities(ctx, false);
+	}
+
+	private static int infoAroundTyped(CommandContext<ServerCommandSource> ctx) {
+		return aroundEntities(ctx, true);
+	}
+
+	private static int aroundEntities(CommandContext<ServerCommandSource> ctx, boolean hasType) {
+		ServerCommandSource source = ctx.getSource();
+		String name = StringArgumentType.getString(ctx, "name");
+		Optional<VirtualPlayer> found = VirtualPlayerRegistry.byName(name);
+		if (found.isEmpty()) {
+			source.sendError(Text.literal("未找到虚拟玩家 / virtual player not found: " + name));
+			return 0;
+		}
+
+		VirtualPlayer player = found.get();
+
+		double radius;
+		try {
+			radius = Double.parseDouble(StringArgumentType.getString(ctx, "radius"));
+		} catch (NumberFormatException ex) {
+			source.sendError(Text.literal("半径格式无效 / invalid radius: " + ex.getMessage()));
+			return 0;
+		}
+		if (radius < 0) {
+			source.sendError(Text.literal("半径不能为负 / radius must be non-negative"));
+			return 0;
+		}
+
+		EntityType<?> filterType = null;
+		if (hasType) {
+			String typeName = StringArgumentType.getString(ctx, "type").trim();
+			Identifier id = Identifier.tryParse(typeName);
+			if (id == null) {
+				source.sendError(Text.literal("实体种类格式无效 / invalid entity type: " + typeName));
+				return 0;
+			}
+			Optional<EntityType<?>> opt = Registries.ENTITY_TYPE.getOrEmpty(id);
+			if (opt.isEmpty()) {
+				source.sendError(Text.literal("未找到实体种类 / entity type not found: " + typeName));
+				return 0;
+			}
+			filterType = opt.get();
+		}
+		final EntityType<?> finalFilter = filterType;
+
+		ServerWorld world = player.getServerWorld();
+		// 方形包围盒：以玩家自身包围盒为中心向外扩张半径。
+		Box box = player.getBoundingBox().expand(radius);
+		List<Entity> nearby = world.getEntitiesByType(TypeFilter.instanceOf(Entity.class), box,
+				entity -> entity != player
+						&& (finalFilter == null || entity.getType().equals(finalFilter)));
+
+		nearby.sort(Comparator.comparingDouble(entity -> distance(entity, player)));
+
+		String dimension = world.getRegistryKey().getValue().toString();
+		source.sendFeedback(() -> Text.literal("=== 周围实体 / Nearby entities: ")
+				.append(player.getDisplayName())
+				.append(Text.literal(" 半径 / radius " + radius + " ===")), false);
+
+		if (nearby.isEmpty()) {
+			source.sendFeedback(() -> Text.literal("范围内没有实体 / no entities in range"), false);
+			return 1;
+		}
+
+		source.sendFeedback(() -> Text.literal("共 / Count: " + nearby.size()), false);
+
+		int index = 1;
+		for (Entity entity : nearby) {
+			double dx = entity.getX() - player.getX();
+			double dy = entity.getY() - player.getY();
+			double dz = entity.getZ() - player.getZ();
+			double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+			Identifier typeId = Registries.ENTITY_TYPE.getId(entity.getType());
+			final int idx = index;
+
+			source.sendFeedback(() -> Text.literal("#" + idx + " 种类 / Type: " + typeId), false);
+			source.sendFeedback(() -> Text.literal("    UUID: " + entity.getUuidAsString()), false);
+			source.sendFeedback(() -> Text.literal("    绝对 / Absolute: "
+					+ String.format("%.1f / %.1f / %.1f", entity.getX(), entity.getY(), entity.getZ())
+					+ " (" + dimension + ")"), false);
+			source.sendFeedback(() -> Text.literal("    相对 / Relative: dx=" + String.format("%+.1f", dx)
+					+ " dy=" + String.format("%+.1f", dy)
+					+ " dz=" + String.format("%+.1f", dz)
+					+ "  距离 / dist=" + String.format("%.2f", dist)), false);
+			index++;
+		}
+		return 1;
+	}
+
+	private static double distance(Entity entity, VirtualPlayer player) {
+		double dx = entity.getX() - player.getX();
+		double dy = entity.getY() - player.getY();
+		double dz = entity.getZ() - player.getZ();
+		return Math.sqrt(dx * dx + dy * dy + dz * dz);
 	}
 }
