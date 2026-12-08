@@ -4,20 +4,34 @@ import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 
+import net.minecraft.block.BlockState;
+import net.minecraft.block.entity.BlockEntity;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.LivingEntity;
+import net.minecraft.nbt.NbtCompound;
+import net.minecraft.registry.Registries;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.command.ServerCommandSource;
 import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.state.property.Property;
 import net.minecraft.text.Text;
+import net.minecraft.util.Identifier;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.World;
 
 import com.oolongmen.virtualplayer.player.VirtualPlayer;
 import com.oolongmen.virtualplayer.player.VirtualPlayerFactory;
 import com.oolongmen.virtualplayer.player.VirtualPlayerRegistry;
 
+import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * {@code /vp} 命令注册入口（前缀 {@code vp}）。
@@ -26,7 +40,9 @@ import java.util.Optional;
  *   <li>{@code /vp create <name>}：在出生点创建虚拟玩家；</li>
  *   <li>{@code /vp player <name>}：查询血量、饥饿值、位置等数据；</li>
  *   <li>{@code /vp exec <name> <command...>}：以虚拟玩家身份执行命令；</li>
- *   <li>{@code /vp remove <name>}：彻底移除虚拟玩家（下线、去 OP、删存档、注销索引）。</li>
+ *   <li>{@code /vp remove <name>}：彻底移除虚拟玩家（下线、去 OP、删存档、注销索引）；</li>
+ *   <li>{@code /vp info block <name> <x y z>}：查询指定位置方块数据（{@code ~} 锚定该虚拟玩家）；</li>
+ *   <li>{@code /vp info entity <name> <uuid>}：按 UUID 查询实体数据。</li>
  * </ul>
  *
  * <p>所有模组命令要求调用者具备 OP 权限（权限等级 2 起步）。</p>
@@ -45,19 +61,52 @@ public final class VirtualPlayerCommand {
 	private static void build(CommandDispatcher<ServerCommandSource> dispatcher) {
 		dispatcher.register(CommandManager.literal("vp")
 				.requires(source -> source.hasPermissionLevel(OP_LEVEL))
-				.then(CommandManager.literal("create")
-						.then(CommandManager.argument("name", StringArgumentType.word())
-								.executes(VirtualPlayerCommand::create)))
-				.then(CommandManager.literal("player")
-						.then(CommandManager.argument("name", StringArgumentType.word())
-								.executes(VirtualPlayerCommand::query)))
-				.then(CommandManager.literal("exec")
-						.then(CommandManager.argument("name", StringArgumentType.word())
-								.then(CommandManager.argument("command", StringArgumentType.greedyString())
-										.executes(VirtualPlayerCommand::exec))))
-				.then(CommandManager.literal("remove")
-						.then(CommandManager.argument("name", StringArgumentType.word())
-								.executes(VirtualPlayerCommand::remove))));
+				.then(createCommand())
+				.then(playerCommand())
+				.then(execCommand())
+				.then(removeCommand())
+				.then(infoCommand()));
+	}
+
+	private static LiteralArgumentBuilder<ServerCommandSource> createCommand() {
+		return CommandManager.literal("create")
+				.then(CommandManager.argument("name", StringArgumentType.word())
+						.executes(VirtualPlayerCommand::create));
+	}
+
+	private static LiteralArgumentBuilder<ServerCommandSource> playerCommand() {
+		return CommandManager.literal("player")
+				.then(CommandManager.argument("name", StringArgumentType.word())
+						.executes(VirtualPlayerCommand::query));
+	}
+
+	private static LiteralArgumentBuilder<ServerCommandSource> execCommand() {
+		return CommandManager.literal("exec")
+				.then(CommandManager.argument("name", StringArgumentType.word())
+						.then(CommandManager.argument("command", StringArgumentType.greedyString())
+								.executes(VirtualPlayerCommand::exec)));
+	}
+
+	private static LiteralArgumentBuilder<ServerCommandSource> removeCommand() {
+		return CommandManager.literal("remove")
+				.then(CommandManager.argument("name", StringArgumentType.word())
+						.executes(VirtualPlayerCommand::remove));
+	}
+
+	private static LiteralArgumentBuilder<ServerCommandSource> infoCommand() {
+		LiteralArgumentBuilder<ServerCommandSource> info = CommandManager.literal("info");
+
+		info.then(CommandManager.literal("block")
+				.then(CommandManager.argument("name", StringArgumentType.word())
+						.then(CommandManager.argument("coords", StringArgumentType.greedyString())
+								.executes(VirtualPlayerCommand::infoBlock))));
+
+		info.then(CommandManager.literal("entity")
+				.then(CommandManager.argument("name", StringArgumentType.word())
+						.then(CommandManager.argument("uuid", StringArgumentType.word())
+								.executes(VirtualPlayerCommand::infoEntity))));
+
+		return info;
 	}
 
 	private static int create(CommandContext<ServerCommandSource> ctx) {
@@ -143,6 +192,131 @@ public final class VirtualPlayerCommand {
 		VirtualPlayerFactory.remove(server, player);
 		ctx.getSource().sendFeedback(() -> Text.literal(
 				"已移除虚拟玩家 / virtual player removed: ").append(display), false);
+		return 1;
+	}
+
+	private static int infoBlock(CommandContext<ServerCommandSource> ctx) {
+		ServerCommandSource source = ctx.getSource();
+		String name = StringArgumentType.getString(ctx, "name");
+		Optional<VirtualPlayer> found = VirtualPlayerRegistry.byName(name);
+		if (found.isEmpty()) {
+			source.sendError(Text.literal("未找到虚拟玩家 / virtual player not found: " + name));
+			return 0;
+		}
+
+		VirtualPlayer player = found.get();
+		String[] coords = StringArgumentType.getString(ctx, "coords").trim().split("\\s+");
+		if (coords.length != 3) {
+			source.sendError(Text.literal("坐标格式无效 / expected: <x y z>, got: "
+					+ StringArgumentType.getString(ctx, "coords")));
+			return 0;
+		}
+
+		BlockPos pos;
+		try {
+			pos = RelPos.parse(player.getX(), player.getY(), player.getZ(), coords[0], coords[1], coords[2])
+					.toBlockPos();
+		} catch (NumberFormatException ex) {
+			source.sendError(Text.literal("坐标格式无效 / invalid coordinate: " + ex.getMessage()));
+			return 0;
+		}
+
+		ServerWorld world = player.getServerWorld();
+		BlockState state = world.getBlockState(pos);
+		Identifier blockId = Registries.BLOCK.getId(state.getBlock());
+		String dimension = world.getRegistryKey().getValue().toString();
+
+		source.sendFeedback(() -> Text.literal("=== 方块 / Block: " + dimension
+				+ " " + pos.getX() + " / " + pos.getY() + " / " + pos.getZ() + " ==="), false);
+		source.sendFeedback(() -> Text.literal("方块 / Block: " + blockId), false);
+
+		Map<Property<?>, Comparable<?>> entries = state.getEntries();
+		if (entries.isEmpty()) {
+			source.sendFeedback(() -> Text.literal("状态属性 / Properties: (无 / none)"), false);
+		} else {
+			for (Map.Entry<Property<?>, Comparable<?>> entry : entries.entrySet()) {
+				String line = "  " + entry.getKey().getName() + "=" + entry.getValue();
+				source.sendFeedback(() -> Text.literal("状态属性 / Properties:" + line), false);
+			}
+		}
+
+		source.sendFeedback(() -> Text.literal("亮度 / Luminance: " + state.getLuminance()), false);
+		source.sendFeedback(() -> Text.literal("空气 / Air: " + state.isAir()), false);
+
+		BlockEntity blockEntity = world.getBlockEntity(pos);
+		if (blockEntity != null) {
+			NbtCompound nbt = blockEntity.createNbt();
+			if (!nbt.isEmpty()) {
+				source.sendFeedback(() -> Text.literal("方块实体 NBT / BlockEntity NBT: " + nbt), false);
+			}
+		}
+		return 1;
+	}
+
+	private static int infoEntity(CommandContext<ServerCommandSource> ctx) {
+		ServerCommandSource source = ctx.getSource();
+		MinecraftServer server = source.getServer();
+		String name = StringArgumentType.getString(ctx, "name");
+		Optional<VirtualPlayer> found = VirtualPlayerRegistry.byName(name);
+		if (found.isEmpty()) {
+			source.sendError(Text.literal("未找到虚拟玩家 / virtual player not found: " + name));
+			return 0;
+		}
+
+		VirtualPlayer anchor = found.get();
+		String uuidText = StringArgumentType.getString(ctx, "uuid");
+
+		UUID uuid;
+		try {
+			uuid = UUID.fromString(uuidText);
+		} catch (IllegalArgumentException ex) {
+			source.sendError(Text.literal("UUID 格式无效 / invalid UUID: " + uuidText));
+			return 0;
+		}
+
+		// 先在锚点玩家所在世界查找；找不到再遍历全服其他维度兜底。
+		ServerWorld anchorWorld = anchor.getServerWorld();
+		Entity entity = anchorWorld.getEntity(uuid);
+		World entityWorld = anchorWorld;
+		if (entity == null) {
+			for (ServerWorld world : server.getWorlds()) {
+				entity = world.getEntity(uuid);
+				if (entity != null) {
+					entityWorld = world;
+					break;
+				}
+			}
+		}
+
+		if (entity == null) {
+			source.sendError(Text.literal("未找到实体 / entity not found: " + uuidText));
+			return 0;
+		}
+
+		Identifier typeId = Registries.ENTITY_TYPE.getId(entity.getType());
+		String dimension = entityWorld.getRegistryKey().getValue().toString();
+		String entityName = entity.getDisplayName() != null ? entity.getDisplayName().getString() : "?";
+		String pos = String.format("%.1f / %.1f / %.1f", entity.getX(), entity.getY(), entity.getZ());
+		boolean isPlayer = entity instanceof ServerPlayerEntity;
+		final String healthLine = (entity instanceof LivingEntity living)
+				? String.format("%.1f", living.getHealth()) + " / "
+						+ String.format("%.1f", living.getMaxHealth())
+				: null;
+
+		source.sendFeedback(() -> Text.literal("=== 实体 / Entity: " + uuid + " ==="), false);
+		source.sendFeedback(() -> Text.literal("类型 / Type: " + typeId), false);
+		source.sendFeedback(() -> Text.literal("名称 / Name: " + entityName), false);
+		source.sendFeedback(() -> Text.literal("位置 / Position: " + pos + " (" + dimension + ")"), false);
+		source.sendFeedback(() -> Text.literal("玩家 / Is player: " + isPlayer), false);
+
+		if (healthLine != null) {
+			source.sendFeedback(() -> Text.literal("血量 / Health: " + healthLine), false);
+		}
+
+		NbtCompound nbt = entity.writeNbt(new NbtCompound());
+		if (!nbt.isEmpty()) {
+			source.sendFeedback(() -> Text.literal("实体 NBT / Entity NBT: " + nbt), false);
+		}
 		return 1;
 	}
 }
