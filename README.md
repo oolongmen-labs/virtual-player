@@ -16,17 +16,23 @@
 | `/vp create <名称>` | 在世界出生点创建一名虚拟玩家；初始游戏模式取服务端默认游戏模式，创建时授予 OP，之后可用原版 `op`/`deop` 更改。 |
 | `/vp player <名称>` | 查询该虚拟玩家的血量、饥饿值、经验等级、游戏模式、位置与 OP 状态。 |
 | `/vp exec <名称> <命令...>` | 以该虚拟玩家自身的命令来源执行命令，等效于在它的聊天框里输入，例如 `/vp exec Steve tp 100 64 200`。 |
+| `/vp remove <名称>` | 彻底移除虚拟玩家：下线实体、清除 OP、删除对应 playerdata 存档（`.dat` / `.dat_old`），并注销内存注册表与持久化索引。 |
+
+**重名规则**：虚拟玩家可以与真人玩家同名（两者 UUID 派生方式不同，存档互不覆盖）；仅禁止虚拟玩家之间重名。创建时若与既有虚拟玩家同名，本次创建不执行并提示重名。
 
 补充行为：虚拟玩家外观与特征尽量贴近普通玩家；本体数据走原版 playerdata 序列化，模组侧索引打 `virtual` 标记；原版命令可直接作用于虚拟玩家，例如 `kill`、`op`、`deop`、`tp`、`gamemode`；现阶段不实现虚拟玩家对世界的主动交互，命令驱动除外。
+
+**名称前缀**：`GameProfile` 里的原始名字保持纯文本（命令、UUID、存档依赖它），只在显示层返回带蓝色 `[VP]` 前缀的文本。覆盖聊天/命令回显、Tab 玩家列表、进出服与死亡消息；头顶名牌通过实体自定义名尽力带出（客户端渲染，不保证所有客户端生效）。
 
 ## 实现机制
 
 1. **玩家实体**：虚拟玩家继承原版 `ServerPlayerEntity`，复用血量、饥饿、经验、背包、位置等完整玩家数据模型；与真人玩家的区别在于不建立真实网络会话。
 2. **假连接与正规登记**：用一个空实现的 `ClientConnection`（`VirtualPlayerConnection`，覆写 `disableAutoRead`/`handleDisconnection` 为空操作）顶替原版连接，交给 `PlayerManager#onPlayerConnect` 走正规玩家加入流程。这样实体进入世界实体管理器与玩家子集，命令选择器、计分板与敌对生物目标 AI 都能按普通玩家识别它。
    - 早期方案（手工 `spawnEntity` + `onPlayerConnected` + 手动加玩家列表）会绕过这套流程，实体被标记 `DISCARDED`、`alive=false`，敌对生物无法选中；现已弃用。
-3. **身份与 UUID**：名称须为 3–16 位字母/数字/下划线；UUID 由 `virtualplayer:<名称>` 确定性派生（命名空间隔离），避免与真人及既有 playerdata 冲突；创建前校验在线真人与既有虚拟玩家重名。
+3. **身份与 UUID**：名称须为 3–16 位字母/数字/下划线；UUID 由 `virtualplayer:<名称>` 确定性派生（命名空间隔离），与真人 UUID 派生方式不同，互不覆盖存档；仅拦截虚拟之间重名，允许与在线真人同名。
 4. **权限与命令调度**：`exec` 取虚拟玩家的 `ServerCommandSource`，经原版命令解析器执行传入命令字符串，结果回传给管理员。
-5. **数据存储**：
+5. **显示前缀**：覆写 `getName()` / `getDisplayName()` / `getPlayerListName()` 返回带蓝色 `[VP]` 前缀的文本，并设置可见实体自定义名作为头顶名牌；原始 profile 名不变。
+6. **数据存储**：
    - 玩家本体（血量、背包、位置等）走原版序列化，落盘到 `world/playerdata/<uuid>.dat`；
    - 模组侧索引 `virtualplayer/index.json` 记录 `name` / `uuid` / `createdAt` / `virtual` 标记，用于区分虚拟玩家与真人玩家，并为后续重启还原提供依据。
 
@@ -39,6 +45,9 @@
 | exec 传送后位置更新 | `vp exec TestSteve tp 100 64 200`，再 `vp player TestSteve` | 位置更新为 `100.5 / 64.0 / 200.5`。 |
 | 敌对生物按原版 AI 锁定攻击 | `time set night`，在出生点地面旁 `summon zombie 1.5 -60 1.5`，等待后 `vp player TestSteve` | 血量 `20.0 → 17.5 → 0.0`，僵尸按原版目标 AI 锁定并击杀，未单独为生物判定打补丁。 |
 | 玩家数据落盘 | `save-all`，查看 `world/playerdata/` | 生成 `6183cf46-58ef-3d88-bf6f-dba82c984f79.dat`；`virtualplayer/index.json` 同步持久化。 |
+| 同名虚拟玩家拦截 | 对已存在的 `Alice` 再次 `vp create Alice` | 提示“同名虚拟玩家已存在”，本次创建不执行，在线列表仍只有一名。 |
+| 名称前缀显示 | 观察加入消息、`/list` 与命令回显 | 显示为蓝色 `[VP] Alice`；原始 profile 名仍为 `Alice`。 |
+| 彻底移除虚拟玩家 | `vp remove Bob` | 在线列表归零、查询提示未找到；`playerdata/` 下 `.dat` 与 `.dat_old` 均删除，索引为 `[]`，OP 列表清空。 |
 
 > 实测提示：悬空高度（无地面）处生成的僵尸会坠落消失导致不掉血；攻击验证需在有地面的出生点旁生成僵尸。
 
@@ -61,11 +70,11 @@ virtual-player/
 └── src/main/
     ├── java/com/oolongmen/virtualplayer/
     │   ├── VirtualPlayerMod.java            # 模组入口（注册表 + 命令初始化）
-    │   ├── command/VirtualPlayerCommand.java # Brigadier 命令树 vp create/player/exec
+    │   ├── command/VirtualPlayerCommand.java # Brigadier 命令树 vp create/player/exec/remove
     │   ├── player/
-    │   │   ├── VirtualPlayer.java           # 继承 ServerPlayerEntity 的虚拟玩家实体
+    │   │   ├── VirtualPlayer.java           # 继承 ServerPlayerEntity 的虚拟玩家实体（带 [VP] 前缀）
     │   │   ├── VirtualPlayerConnection.java # 空实现的假 ClientConnection
-    │   │   ├── VirtualPlayerFactory.java    # 名称校验、UUID 派生、onPlayerConnect 登记
+    │   │   ├── VirtualPlayerFactory.java    # 名称校验、UUID 派生、登记与彻底移除
     │   │   └── VirtualPlayerRegistry.java   # 内存名/UUID 注册表
     │   └── storage/VirtualPlayerIndex.java  # virtualplayer/index.json 持久化索引
     └── resources/
@@ -88,10 +97,13 @@ virtual-player/
 - [x] 可行性研判与方案梳理
 - [x] 工程框架与构建配置（Loom + Yarn + Java 17，服务端专用）
 - [x] 虚拟玩家实体创建 / 注册表 / 索引持久化
-- [x] 命令：`vp create` / `vp player` / `vp exec`
+- [x] 命令：`vp create` / `vp player` / `vp exec` / `vp remove`
 - [x] 正规玩家登记（`onPlayerConnect`），实体存活并进入玩家子集
 - [x] 敌对生物原版目标 AI 攻击验证（血量下降直至死亡）
 - [x] 玩家数据落盘（playerdata `.dat` + 索引标记）
+- [x] 重名规则：允许与真人同名，仅拦截虚拟之间重名
+- [x] 蓝色 `[VP]` 前缀覆盖聊天 / Tab 列表 / 进出与死亡消息 / 命令回显
+- [x] `vp remove` 彻底移除：下线、去 OP、删存档与索引记录
 - [ ] 重启后自动还原在线虚拟玩家（索引读取钩子接线）
 - [ ] 原版命令兼容补测（`kill`、`op`、`tp`、`gamemode` 全链路回归）
 - [ ] 皮肤与外观适配（后续）
