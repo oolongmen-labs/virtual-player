@@ -31,6 +31,9 @@ import net.minecraft.world.World;
 import com.oolongmen.virtualplayer.player.VirtualPlayer;
 import com.oolongmen.virtualplayer.player.VirtualPlayerFactory;
 import com.oolongmen.virtualplayer.player.VirtualPlayerRegistry;
+import com.oolongmen.virtualplayer.web.WebConfig;
+import com.oolongmen.virtualplayer.web.WebManager;
+import com.oolongmen.virtualplayer.web.WebWhitelist;
 
 import java.util.Comparator;
 import java.util.List;
@@ -49,6 +52,7 @@ import java.util.UUID;
  *   <li>{@code /vp info block <name> <x y z>}：查询指定位置方块数据（{@code ~} 锚定该虚拟玩家）；</li>
  *   <li>{@code /vp info entity <name> <uuid>}：按 UUID 查询实体数据。</li>
  *   <li>{@code /vp info around <name> <radius> [type]}：查询周围一定范围内的实体，可按种类过滤。</li>
+ *   <li>{@code /vp web grant|revoke|list}：自助授权 / 撤销 / 查看网页访问 IP 白名单。</li>
  * </ul>
  *
  * <p>所有模组命令要求调用者具备 OP 权限（权限等级 2 起步）。</p>
@@ -71,7 +75,8 @@ public final class VirtualPlayerCommand {
 				.then(playerCommand())
 				.then(execCommand())
 				.then(removeCommand())
-				.then(infoCommand()));
+				.then(infoCommand())
+				.then(webCommand()));
 	}
 
 	private static LiteralArgumentBuilder<ServerCommandSource> createCommand() {
@@ -97,6 +102,13 @@ public final class VirtualPlayerCommand {
 		return CommandManager.literal("remove")
 				.then(CommandManager.argument("name", StringArgumentType.word())
 						.executes(VirtualPlayerCommand::remove));
+	}
+
+	private static LiteralArgumentBuilder<ServerCommandSource> webCommand() {
+		return CommandManager.literal("web")
+				.then(CommandManager.literal("grant").executes(VirtualPlayerCommand::webGrant))
+				.then(CommandManager.literal("revoke").executes(VirtualPlayerCommand::webRevoke))
+				.then(CommandManager.literal("list").executes(VirtualPlayerCommand::webList));
 	}
 
 	private static LiteralArgumentBuilder<ServerCommandSource> infoCommand() {
@@ -153,7 +165,7 @@ public final class VirtualPlayerCommand {
 		String dimension = player.getWorld().getRegistryKey().getValue().toString();
 
 		ctx.getSource().sendFeedback(() -> Text.literal("=== 虚拟玩家 / Virtual Player: ")
-				.append(player.getDisplayName()).append(Text.literal(" ===")), false);
+				.append(player.getDisplayName()).append(Text.literal(" ====")), false);
 		ctx.getSource().sendFeedback(() -> Text.literal(
 				"血量 / Health: " + String.format("%.1f", player.getHealth())
 						+ " / " + String.format("%.1f", player.getMaxHealth())), false);
@@ -430,5 +442,48 @@ public final class VirtualPlayerCommand {
 		double dy = entity.getY() - player.getY();
 		double dz = entity.getZ() - player.getZ();
 		return Math.sqrt(dx * dx + dy * dy + dz * dz);
+	}
+
+	private static int webGrant(CommandContext<ServerCommandSource> ctx) {
+		ServerCommandSource source = ctx.getSource();
+		ServerPlayerEntity player = source.getPlayer();
+		if (player == null) {
+			source.sendError(Text.literal("该命令必须由在线玩家执行 / command must be run by an online player"));
+			return 0;
+		}
+		if (!WebManager.grant(player)) {
+			source.sendError(Text.literal("无法获取当前连接 IP / could not resolve your connection IP"));
+			return 0;
+		}
+		WebConfig cfg = WebManager.config();
+		source.sendFeedback(() -> Text.literal("已授权当前 IP 访问网页 / web access granted for IP: " + player.getIp()
+				+ "（端口 / port " + cfg.port() + "）"), false);
+		return 1;
+	}
+
+	private static int webRevoke(CommandContext<ServerCommandSource> ctx) {
+		ServerCommandSource source = ctx.getSource();
+		ServerPlayerEntity player = source.getPlayer();
+		if (player == null) {
+			source.sendError(Text.literal("该命令必须由在线玩家执行 / command must be run by an online player"));
+			return 0;
+		}
+		WebManager.revoke(player.getUuid());
+		source.sendFeedback(() -> Text.literal("已撤销当前玩家的网页访问授权 / web access revoked"), false);
+		return 1;
+	}
+
+	private static int webList(CommandContext<ServerCommandSource> ctx) {
+		ServerCommandSource source = ctx.getSource();
+		List<WebWhitelist.Entry> entries = WebManager.entries();
+		if (entries.isEmpty()) {
+			source.sendFeedback(() -> Text.literal("当前无已授权 IP / no authorized IP"), false);
+			return 1;
+		}
+		source.sendFeedback(() -> Text.literal("=== 网页授权 / Web grants (" + entries.size() + ") ==="), false);
+		for (WebWhitelist.Entry entry : entries) {
+			source.sendFeedback(() -> Text.literal("  " + entry.name() + " [" + entry.uuid() + "] -> " + entry.ip()), false);
+		}
+		return 1;
 	}
 }
