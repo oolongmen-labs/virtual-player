@@ -45,7 +45,9 @@ import java.util.UUID;
  * {@code /vp} 命令注册入口（前缀 {@code vp}）。
  *
  * <ul>
- *   <li>{@code /vp create <name>}：在出生点创建虚拟玩家；</li>
+ *   <li>{@code /vp create <name>}：在出生点创建虚拟玩家并上线；</li>
+ *   <li>{@code /vp login <name>}：把已存在的离线虚拟玩家上线（恢复存档）；</li>
+ *   <li>{@code /vp logout <name>}：下线在线虚拟玩家（保留物品/装备/位置等存档）；</li>
  *   <li>{@code /vp player <name>}：查询血量、饥饿值、位置等数据；</li>
  *   <li>{@code /vp exec <name> <command...>}：以虚拟玩家身份执行命令；</li>
  *   <li>{@code /vp remove <name>}：彻底移除虚拟玩家（下线、去 OP、删存档、注销索引）；</li>
@@ -72,6 +74,8 @@ public final class VirtualPlayerCommand {
 		dispatcher.register(CommandManager.literal("vp")
 				.requires(source -> source.hasPermissionLevel(OP_LEVEL))
 				.then(createCommand())
+				.then(loginCommand())
+				.then(logoutCommand())
 				.then(playerCommand())
 				.then(execCommand())
 				.then(removeCommand())
@@ -83,6 +87,18 @@ public final class VirtualPlayerCommand {
 		return CommandManager.literal("create")
 				.then(CommandManager.argument("name", StringArgumentType.word())
 						.executes(VirtualPlayerCommand::create));
+	}
+
+	private static LiteralArgumentBuilder<ServerCommandSource> loginCommand() {
+		return CommandManager.literal("login")
+				.then(CommandManager.argument("name", StringArgumentType.word())
+						.executes(VirtualPlayerCommand::login));
+	}
+
+	private static LiteralArgumentBuilder<ServerCommandSource> logoutCommand() {
+		return CommandManager.literal("logout")
+				.then(CommandManager.argument("name", StringArgumentType.word())
+						.executes(VirtualPlayerCommand::logout));
 	}
 
 	private static LiteralArgumentBuilder<ServerCommandSource> playerCommand() {
@@ -149,6 +165,39 @@ public final class VirtualPlayerCommand {
 		}
 	}
 
+	private static int login(CommandContext<ServerCommandSource> ctx) {
+		MinecraftServer server = ctx.getSource().getServer();
+		String name = StringArgumentType.getString(ctx, "name");
+
+		try {
+			VirtualPlayer player = VirtualPlayerFactory.login(server, name);
+			ctx.getSource().sendFeedback(() -> Text.literal(
+					"虚拟玩家已上线 / virtual player logged in: ").append(player.getDisplayName()), false);
+			return 1;
+		} catch (IllegalArgumentException ex) {
+			ctx.getSource().sendError(Text.literal(ex.getMessage()));
+			return 0;
+		}
+	}
+
+	private static int logout(CommandContext<ServerCommandSource> ctx) {
+		MinecraftServer server = ctx.getSource().getServer();
+		String name = StringArgumentType.getString(ctx, "name");
+
+		Optional<VirtualPlayer> found = VirtualPlayerRegistry.byName(name);
+		if (found.isEmpty()) {
+			ctx.getSource().sendError(Text.literal("未找到在线虚拟玩家 / online virtual player not found: " + name));
+			return 0;
+		}
+
+		VirtualPlayer player = found.get();
+		Text display = player.getDisplayName();
+		VirtualPlayerFactory.logout(server, player);
+		ctx.getSource().sendFeedback(() -> Text.literal(
+				"虚拟玩家已下线 / virtual player logged out: ").append(display), false);
+		return 1;
+	}
+
 	private static int query(CommandContext<ServerCommandSource> ctx) throws CommandSyntaxException {
 		String name = StringArgumentType.getString(ctx, "name");
 		Optional<VirtualPlayer> found = VirtualPlayerRegistry.byName(name);
@@ -165,7 +214,7 @@ public final class VirtualPlayerCommand {
 		String dimension = player.getWorld().getRegistryKey().getValue().toString();
 
 		ctx.getSource().sendFeedback(() -> Text.literal("=== 虚拟玩家 / Virtual Player: ")
-				.append(player.getDisplayName()).append(Text.literal(" ====")), false);
+				.append(player.getDisplayName()).append(Text.literal(" ===")), false);
 		ctx.getSource().sendFeedback(() -> Text.literal(
 				"血量 / Health: " + String.format("%.1f", player.getHealth())
 						+ " / " + String.format("%.1f", player.getMaxHealth())), false);
