@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>虚拟玩家控制台</title>
+	<style>
+		:root {
+			--bg: #12141a;
+			--panel: #1d212b;
+			--line: #2c3240;
+			--text: #e8ecf3;
+			--muted: #9aa4b5;
+			--accent: #4f8ef7;
+		}
+		* { box-sizing: border-box; }
+		body {
+			margin: 0;
+			font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+			background: var(--bg);
+			color: var(--text);
+		}
+		header { padding: 24px 20px 8px; }
+		h1 { margin: 0 0 4px; font-size: 22px; }
+		.sub { color: var(--muted); margin: 0; font-size: 13px; }
+		main { padding: 16px 20px 32px; }
+		#status { color: var(--muted); }
+		.grid {
+			display: grid;
+			grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+			gap: 12px;
+		}
+		.card {
+			background: var(--panel);
+			border: 1px solid var(--line);
+			border-radius: 12px;
+			padding: 14px;
+			text-align: left;
+			color: var(--text);
+			cursor: default;
+		}
+		.card .name { font-size: 16px; font-weight: 600; margin-bottom: 6px; }
+		.card .meta { font-size: 12px; color: var(--muted); margin-top: 3px; }
+		.hint { color: var(--muted); font-size: 12px; margin-top: 16px; }
+	</style>
+</head>
+<body>
+	<header>
+		<h1>虚拟玩家控制台</h1>
+		<p class="sub">Virtual Player Web Console</p>
+	</header>
+	<main>
+		<div class="grid" id="grid"><p id="status">加载中…</p></div>
+		<p class="hint">提示：本期网页仅展示虚拟玩家，按钮点击暂不触发操作。</p>
+	</main>
+	<script>
+		const grid = document.getElementById('grid');
+		const status = document.getElementById('status');
+
+		function el(tag, className, text) {
+			const node = document.createElement(tag);
+			if (className) node.className = className;
+			if (text !== undefined) node.textContent = text;
+			return node;
+		}
+
+		fetch('/api/players')
+			.then(function (r) {
+				if (!r.ok) throw new Error('HTTP ' + r.status);
+				return r.json();
+			})
+			.then(function (players) {
+				if (!players.length) {
+					status.textContent = '暂无虚拟玩家';
+					return;
+				}
+				status.remove();
+				players.forEach(function (p) {
+					const card = el('button', 'card');
+					card.appendChild(el('div', 'name', p.name));
+					card.appendChild(el('div', 'meta', '血量 ' + p.health + ' / ' + p.maxHealth));
+					card.appendChild(el('div', 'meta', '位置 ' + p.position));
+					card.appendChild(el('div', 'meta', p.dimension + ' · ' + p.gameMode));
+					// 本期暂不实现按钮点击后的操作。
+					card.addEventListener('click', function () {});
+					grid.appendChild(card);
+				});
+			})
+			.catch(function (err) {
+				status.textContent = '加载失败：' + err.message;
+			});
+	</script>
+</body>
+</html>
