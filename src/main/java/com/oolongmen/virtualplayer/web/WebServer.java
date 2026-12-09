@@ -177,7 +177,7 @@ public final class WebServer {
 		sendText(exchange, code, "application/json; charset=utf-8", body);
 	}
 
-	private void sendText(HttpExchange exchange, int code, String mime, byte[] body) {
+	private void sendText(HttpExchange exchange, int code, String mime, byte[] body) throws IOException {
 		exchange.getResponseHeaders().set("Content-Type", mime);
 		exchange.sendResponseHeaders(code, body.length == 0 ? -1 : body.length);
 		if (body.length > 0) {
