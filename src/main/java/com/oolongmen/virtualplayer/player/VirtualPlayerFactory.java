@@ -5,6 +5,7 @@ import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -23,18 +24,18 @@ import com.oolongmen.virtualplayer.storage.VirtualPlayerIndex;
 
 /**
  * 虚拟玩家工厂：分配 UUID、构造 GameProfile，并通过原版玩家加入流程把实体接入世界；
- * 同时负责把虚拟玩家彻底移除（下线、去 OP、删存档、注销索引）。
+ * 同时负责上线 / 下线 / 彻底移除。
  *
- * <p>创建规则：</p>
+ * <p>在线状态划分：</p>
  * <ul>
- *   <li>名称符合玩家名规则（3–16 位字母/数字/下划线）；</li>
- *   <li>虚拟玩家可以与真人玩家同名（两者 UUID 派生方式不同，互不覆盖存档）；
- *       仅禁止虚拟玩家之间重名；</li>
- *   <li>UUID 由名称确定性派生（命名空间隔离），避免与真人及既有 playerdata 冲突；</li>
- *   <li>初始游戏模式取服务端默认游戏模式；创建时授予 OP；</li>
- *   <li>用假连接走 {@link PlayerManager#onPlayerConnect} 正规登记，使实体进入世界实体管理器
- *       与玩家子集，命令选择器、计分板与敌对生物目标 AI 都能按普通玩家识别它。</li>
+ *   <li><b>创建（create）</b>：新建档案并直接上线，补满生命、放到出生点、授予 OP；</li>
+ *   <li><b>上线（login）</b>：把已存在（离线）档案重新接入世界，从 playerdata 恢复物品、
+ *       装备、位置、血量与经验等存档，不重置；</li>
+ *   <li><b>下线（logout）</b>：保存玩家数据到 playerdata 并从世界/在线列表移除，索引与存档保留；</li>
+ *   <li><b>彻底移除（remove）</b>：下线并删除 playerdata 存档与索引记录。</li>
  * </ul>
+ *
+ * <p>重启后不会自动把索引中的虚拟玩家上线，需通过 {@link #login} 手动上线。</p>
  */
 public final class VirtualPlayerFactory {
 
@@ -44,27 +45,27 @@ public final class VirtualPlayerFactory {
 	private VirtualPlayerFactory() {
 	}
 
+	/** 在出生点新建一名虚拟玩家并直接上线。 */
 	public static VirtualPlayer create(MinecraftServer server, String name) {
 		if (name == null || !NAME_PATTERN.matcher(name).matches()) {
 			throw new IllegalArgumentException("名称必须为 3–16 位字母、数字或下划线 / name must be 3-16 letters, digits or underscores");
 		}
 
-		// 仅校验虚拟之间重名；允许与在线真人同名（UUID 命名空间隔离，不冲突）。
-		if (VirtualPlayerRegistry.byName(name).isPresent()) {
+		// 仅校验虚拟之间重名（在线注册表 + 持久化档案索引）；允许与在线真人同名。
+		if (VirtualPlayerRegistry.byName(name).isPresent()
+				|| VirtualPlayerIndex.findByName(name).isPresent()) {
 			throw new IllegalArgumentException("同名虚拟玩家已存在 / a virtual player with this name already exists");
 		}
 
 		PlayerManager playerManager = server.getPlayerManager();
-
-		UUID uuid = UUID.nameUUIDFromBytes((UUID_NAMESPACE + name).getBytes(StandardCharsets.UTF_8));
-		GameProfile profile = new GameProfile(uuid, name);
+		GameProfile profile = profileFor(name);
 
 		ServerWorld world = server.getOverworld();
 		BlockPos spawn = world.getSpawnPos();
 
 		VirtualPlayer player = new VirtualPlayer(server, world, profile);
 
-		// 用假连接走原版玩家加入流程：内部会构造网络处理器、把实体登记进世界实体管理器
+		// 用假连接走原版玩家加入流程：内部构造网络处理器、把实体登记进世界实体管理器
 		// 与玩家子集，并完成玩家数据初始化。手动 spawnEntity/加列表会绕过这套流程，
 		// 导致实体被标记 DISCARDED、敌对生物无法选中。
 		VirtualPlayerConnection connection = new VirtualPlayerConnection(NetworkSide.SERVERBOUND);
@@ -93,6 +94,48 @@ public final class VirtualPlayerFactory {
 	}
 
 	/**
+	 * 把一名已存在的离线虚拟玩家上线，从 playerdata 恢复存档。
+	 *
+	 * @throws IllegalArgumentException 档案不存在，或该玩家已在线。
+	 */
+	public static VirtualPlayer login(MinecraftServer server, String name) {
+		Optional<VirtualPlayerIndex.Entry> entry = VirtualPlayerIndex.findByName(name);
+		if (entry.isEmpty()) {
+			throw new IllegalArgumentException("未找到虚拟玩家档案 / no virtual player profile found: " + name);
+		}
+		if (VirtualPlayerRegistry.byName(name).isPresent()) {
+			throw new IllegalArgumentException("该虚拟玩家已在线 / virtual player is already online: " + name);
+		}
+
+		PlayerManager playerManager = server.getPlayerManager();
+		UUID uuid = UUID.fromString(entry.get().uuid());
+		GameProfile profile = new GameProfile(uuid, entry.get().name());
+
+		ServerWorld world = server.getOverworld();
+		VirtualPlayer player = new VirtualPlayer(server, world, profile);
+
+		VirtualPlayerConnection connection = new VirtualPlayerConnection(NetworkSide.SERVERBOUND);
+		// onPlayerConnect 内部 loadPlayerData 读取 playerdata，恢复物品、装备、位置、血量、经验等。
+		playerManager.onPlayerConnect(connection, player);
+
+		VirtualPlayerRegistry.register(player);
+
+		VirtualPlayerMod.LOGGER.info("虚拟玩家已上线 / virtual player logged in: {}", profile.getName());
+		return player;
+	}
+
+	/**
+	 * 下线一名在线虚拟玩家：保存数据到 playerdata 并从世界/在线列表移除；索引与存档保留。
+	 */
+	public static void logout(MinecraftServer server, VirtualPlayer player) {
+		PlayerManager playerManager = server.getPlayerManager();
+		// remove 内部先 savePlayerData 落盘，再 detach、从世界与玩家列表移除。
+		playerManager.remove(player);
+		VirtualPlayerRegistry.unregister(player);
+		VirtualPlayerMod.LOGGER.info("虚拟玩家已下线 / virtual player logged out: {}", player.getGameProfile().getName());
+	}
+
+	/**
 	 * 彻底移除一名虚拟玩家：下线实体并存档、清除 OP、删除 playerdata 存档文件，
 	 * 注销内存注册表与持久化索引。
 	 */
@@ -112,6 +155,12 @@ public final class VirtualPlayerFactory {
 		VirtualPlayerIndex.remove(server, uuid);
 
 		VirtualPlayerMod.LOGGER.info("虚拟玩家已移除 / virtual player removed: {}", profile.getName());
+	}
+
+	/** 由名称确定性派生 UUID 并构造 GameProfile（命名空间隔离，避免与真人及既有 playerdata 冲突）。 */
+	private static GameProfile profileFor(String name) {
+		UUID uuid = UUID.nameUUIDFromBytes((UUID_NAMESPACE + name).getBytes(StandardCharsets.UTF_8));
+		return new GameProfile(uuid, name);
 	}
 
 	/** 反射读取服务端 playerdata 目录并删除对应 .dat（目录字段无公开访问器）。 */
