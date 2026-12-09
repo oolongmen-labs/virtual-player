@@ -7,6 +7,10 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+
+import com.oolongmen.virtualplayer.storage.VirtualPlayerIndex;
+
 /**
  * 在线虚拟玩家注册表：名称 / UUID 到 {@link VirtualPlayer} 的运行期索引。
  *
@@ -22,7 +26,8 @@ public final class VirtualPlayerRegistry {
 	}
 
 	public static void init() {
-		// 预留：服务端启停钩子，从持久化索引还原 / 落盘在线虚拟玩家。
+		// 服务端启动完成后从持久化索引还原内存镜像；重启后在线表为空，不会自动把档案上线。
+		ServerLifecycleEvents.SERVER_STARTED.register(VirtualPlayerIndex::load);
 	}
 
 	public static void register(VirtualPlayer player) {

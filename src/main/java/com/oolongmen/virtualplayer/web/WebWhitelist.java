@@ -2,6 +2,7 @@ package com.oolongmen.virtualplayer.web;
 
 import net.minecraft.server.network.ServerPlayerEntity;
 
+import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +14,8 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>授权以真人玩家为单位：记录其当前连接 IP；该玩家下线（断开连接）时自动移除。
  * 同一 IP 被多名玩家授权时，白名单按 IP 派生判定，单人下线不影响其他玩家持有的同 IP 授权。</p>
+ *
+ * <p>服务端本机回环地址（127.0.0.1 / ::1）始终允许访问，且不写入白名单条目。</p>
  */
 public final class WebWhitelist {
 
@@ -34,11 +37,15 @@ public final class WebWhitelist {
 		entries.remove(uuid);
 	}
 
-	/** 判断给定 IP 是否在白名单内。 */
-	public boolean isAllowed(String ip) {
-		if (ip == null) {
+	/** 判断给定来源地址是否允许访问：本机回环直接放行，其余按白名单 IP 判定。 */
+	public boolean isAllowed(InetAddress address) {
+		if (address == null) {
 			return false;
 		}
+		if (address.isLoopbackAddress()) {
+			return true;
+		}
+		String ip = address.getHostAddress();
 		for (Holder holder : entries.values()) {
 			if (holder.ip.equals(ip)) {
 				return true;

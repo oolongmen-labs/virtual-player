@@ -4,6 +4,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 import com.google.gson.Gson;
@@ -59,6 +60,20 @@ public final class VirtualPlayerIndex {
 		save(server);
 	}
 
+	/** 按名称（忽略大小写）查找索引记录，在线与离线档案均可查到。 */
+	public static Optional<Entry> findByName(String name) {
+		if (name == null) {
+			return Optional.empty();
+		}
+		String normalized = name.toLowerCase();
+		for (Entry e : ENTRIES.values()) {
+			if (e.name().toLowerCase().equals(normalized)) {
+				return Optional.of(e);
+			}
+		}
+		return Optional.empty();
+	}
+
 	private static Path indexFile(MinecraftServer server) {
 		Path root = server.getRunDirectory().toPath();
 		return root.resolve(DIRECTORY).resolve(FILE_NAME);
@@ -85,7 +100,7 @@ public final class VirtualPlayerIndex {
 		}
 	}
 
-	/** 预留：服务端启动时读取索引，为重启还原做准备。 */
+	/** 服务端启动完成后读取索引，还原内存镜像（重启后档案默认下线，不自动上线）。 */
 	public static void load(MinecraftServer server) {
 		try {
 			Path file = indexFile(server);
@@ -109,6 +124,6 @@ public final class VirtualPlayerIndex {
 	}
 
 	/** 索引条目模型。 */
-	private record Entry(String name, String uuid, long createdAt, boolean virtual) {
+	public record Entry(String name, String uuid, long createdAt, boolean virtual) {
 	}
 }

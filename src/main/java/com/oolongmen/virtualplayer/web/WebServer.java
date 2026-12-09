@@ -27,7 +27,7 @@ import java.util.List;
  *
  * <p>非白名单 IP 一律返回 403。</p>
  */
-public final class WebServer {
+public class WebServer {
 
 	private final WebWhitelist whitelist;
 	private final Gson gson = new GsonBuilder().create();
@@ -53,8 +53,7 @@ public final class WebServer {
 	}
 
 	private void handle(HttpExchange exchange) throws IOException {
-		String ip = exchange.getRemoteAddress().getAddress().getHostAddress();
-		if (!whitelist.isAllowed(ip)) {
+		if (!whitelist.isAllowed(exchange.getRemoteAddress().getAddress())) {
 			sendText(exchange, 403, "text/plain; charset=utf-8",
 					"403 Forbidden: IP not authorized".getBytes(StandardCharsets.UTF_8));
 			return;
@@ -104,7 +103,7 @@ public final class WebServer {
 		}
 	}
 
-	private void sendText(HttpExchange exchange, int code, String mime, byte[] body) throws IOException {
+	private void sendText(HttpExchange exchange, int code, String mime, byte[] body) {
 		exchange.getResponseHeaders().set("Content-Type", mime);
 		exchange.sendResponseHeaders(code, body.length == 0 ? -1 : body.length);
 		if (body.length > 0) {
