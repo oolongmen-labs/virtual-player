@@ -131,6 +131,35 @@
 		const grid = document.getElementById('grid');
 		const status = document.getElementById('status');
 		const sceneView = document.getElementById('sceneView');
+		const canvas = document.getElementById('canvas');
+		const pauseBox = document.getElementById('pause');
+		const radiusInput = document.getElementById('radius');
+		const radiusVal = document.getElementById('radiusVal');
+		const hudPlayer = document.getElementById('hudPlayer');
+
+		const sceneState = {
+			active: false,
+			paused: false,
+			playerName: null,
+			player: null,
+			renderer: null,
+			camera: null,
+			scene: null,
+			meshGroup: null,
+			keys: {},
+			yaw: -45, pitch: 30, distance: 14,
+			dragging: false, lastX: 0, lastY: 0,
+			loopId: null,
+			materialCache: {},
+			blocks: [],
+			types: {},
+			texLoader: null
+		};
+
+		const FACE_DIRS = [
+			[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]
+		];
+		const FACE_TEX = ['side', 'side', 'top', 'bottom', 'side', 'side'];
 
 		function el(tag, className, text) {
 			const node = document.createElement(tag);
@@ -169,36 +198,6 @@
 		bindInput();
 
 		// ---------- 3D 场景 ----------
-		const canvas = document.getElementById('canvas');
-		const pauseBox = document.getElementById('pause');
-		const radiusInput = document.getElementById('radius');
-		const radiusVal = document.getElementById('radiusVal');
-		const hudPlayer = document.getElementById('hudPlayer');
-
-		const sceneState = {
-			active: false,
-			paused: false,
-			playerName: null,
-			player: null,
-			renderer: null,
-			camera: null,
-			scene: null,
-			meshGroup: null,
-			keys: {},
-			yaw: -45, pitch: 30, distance: 14,
-			dragging: false, lastX: 0, lastY: 0,
-			loopId: null,
-			materialCache: {},
-			blocks: [],
-			types: {},
-			texLoader: null
-		};
-
-		const FACE_DIRS = [
-			[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]
-		];
-		const FACE_TEX = ['side', 'side', 'top', 'bottom', 'side', 'side'];
-
 		function texUrl(texId) {
 			return '/api/tex?tex=' + encodeURIComponent(texId);
 		}
@@ -391,7 +390,15 @@
 			document.getElementById('listMain').style.display = 'none';
 			pauseBox.classList.remove('active');
 
-			initThree();
+			let glOk = true;
+			try {
+				initThree();
+			} catch (e) {
+				glOk = false;
+				hudPlayer.textContent = '当前浏览器不支持 WebGL，无法渲染：' + e.message;
+			}
+			if (!glOk) return;
+
 			try {
 				await loadBlocks(parseInt(radiusInput.value, 10));
 			} catch (e) {
