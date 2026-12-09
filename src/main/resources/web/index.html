@@ -37,25 +37,100 @@
 			padding: 14px;
 			text-align: left;
 			color: var(--text);
-			cursor: default;
+			cursor: pointer;
+			font: inherit;
 		}
 		.card .name { font-size: 16px; font-weight: 600; margin-bottom: 6px; }
 		.card .meta { font-size: 12px; color: var(--muted); margin-top: 3px; }
 		.hint { color: var(--muted); font-size: 12px; margin-top: 16px; }
+
+		/* 3D 场景视图 */
+		#sceneView { display: none; position: fixed; inset: 0; background: #0a0c10; }
+		#sceneView.active { display: block; }
+		#canvas { display: block; width: 100%; height: 100%; }
+		#hud {
+			position: absolute; top: 12px; left: 12px; right: 12px;
+			display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+			pointer-events: none; z-index: 5;
+		}
+		#hud .box {
+			pointer-events: auto; background: rgba(20, 23, 30, 0.82);
+			border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px;
+			font-size: 13px;
+		}
+		#hud label { color: var(--muted); margin-right: 6px; }
+		#radius { width: 120px; vertical-align: middle; }
+		#hud button {
+			background: var(--panel); color: var(--text); border: 1px solid var(--line);
+			border-radius: 8px; padding: 6px 10px; cursor: pointer; font: inherit;
+		}
+		#hud button:hover { border-color: var(--accent); }
+		#pause {
+			position: absolute; inset: 0; display: none;
+			align-items: center; justify-content: center; background: rgba(8, 10, 14, 0.72);
+			z-index: 10;
+		}
+		#pause.active { display: flex; }
+		#pause .panel {
+			background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
+			padding: 28px 32px; text-align: center; min-width: 260px;
+		}
+		#pause h2 { margin: 0 0 8px; font-size: 20px; }
+		#pause p { color: var(--muted); font-size: 13px; margin: 0 0 18px; }
+		#pause .actions { display: flex; gap: 10px; justify-content: center; }
+		#pause button {
+			background: var(--accent); color: #fff; border: 0; border-radius: 10px;
+			padding: 10px 16px; cursor: pointer; font: inherit;
+		}
+		#pause button.secondary { background: var(--panel); border: 1px solid var(--line); }
+		#controlsHelp {
+			position: absolute; bottom: 12px; left: 12px; color: var(--muted);
+			font-size: 12px; background: rgba(20, 23, 30, 0.7); border-radius: 8px;
+			padding: 8px 12px; z-index: 5;
+		}
 	</style>
 </head>
 <body>
-	<header>
+	<header id="listHeader">
 		<h1>虚拟玩家控制台</h1>
 		<p class="sub">Virtual Player Web Console</p>
 	</header>
-	<main>
+	<main id="listMain">
 		<div class="grid" id="grid"><p id="status">加载中…</p></div>
-		<p class="hint">提示：本期网页仅展示虚拟玩家，按钮点击暂不触发操作。</p>
+		<p class="hint">点击一名虚拟玩家进入其周围场景；全屏后可用键盘操控，ESC 暂停并退出全屏。</p>
 	</main>
+
+	<div id="sceneView">
+		<canvas id="canvas"></canvas>
+		<div id="hud">
+			<div class="box">
+				<label>半径</label>
+				<input id="radius" type="range" min="4" max="64" step="1" value="16">
+				<span id="radiusVal">16</span>
+			</div>
+			<div class="box" id="hudPlayer">—</div>
+			<div class="box">
+				<button id="btnBack">返回列表</button>
+			</div>
+		</div>
+		<div id="controlsHelp">WASD 移动 · 空格跳跃 · 鼠标拖拽旋转 · 滚轮缩放 · ESC 暂停</div>
+		<div id="pause">
+			<div class="panel">
+				<h2>已暂停</h2>
+				<p>场景已退出全屏，玩家操控已暂停。</p>
+				<div class="actions">
+					<button id="btnResume">继续</button>
+					<button id="btnExit" class="secondary">返回列表</button>
+				</div>
+			</div>
+		</div>
+	</div>
+
+	<script src="/vendor/three.min.js"></script>
 	<script>
 		const grid = document.getElementById('grid');
 		const status = document.getElementById('status');
+		const sceneView = document.getElementById('sceneView');
 
 		function el(tag, className, text) {
 			const node = document.createElement(tag);
@@ -64,31 +139,302 @@
 			return node;
 		}
 
-		fetch('/api/players')
-			.then(function (r) {
-				if (!r.ok) throw new Error('HTTP ' + r.status);
-				return r.json();
-			})
-			.then(function (players) {
-				if (!players.length) {
-					status.textContent = '暂无虚拟玩家';
-					return;
-				}
-				status.remove();
-				players.forEach(function (p) {
-					const card = el('button', 'card');
-					card.appendChild(el('div', 'name', p.name));
-					card.appendChild(el('div', 'meta', '血量 ' + p.health + ' / ' + p.maxHealth));
-					card.appendChild(el('div', 'meta', '位置 ' + p.position));
-					card.appendChild(el('div', 'meta', p.dimension + ' · ' + p.gameMode));
-					// 本期暂不实现按钮点击后的操作。
-					card.addEventListener('click', function () {});
-					grid.appendChild(card);
+		// ---------- 列表 ----------
+		function loadPlayers() {
+			fetch('/api/players')
+				.then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+				.then(function (players) {
+					grid.innerHTML = '';
+					if (!players.length) {
+						grid.appendChild(el('p', '', '暂无虚拟玩家'));
+						return;
+					}
+					players.forEach(function (p) {
+						const card = el('button', 'card');
+						card.appendChild(el('div', 'name', p.name));
+						card.appendChild(el('div', 'meta', '血量 ' + p.health + ' / ' + p.maxHealth));
+						card.appendChild(el('div', 'meta', '位置 ' + p.position));
+						card.appendChild(el('div', 'meta', p.dimension + ' · ' + p.gameMode));
+						card.addEventListener('click', function () { enterScene(p.name); });
+						grid.appendChild(card);
+					});
+				})
+				.catch(function (err) {
+					grid.innerHTML = '';
+					grid.appendChild(el('p', '', '加载失败：' + err.message));
 				});
-			})
-			.catch(function (err) {
-				status.textContent = '加载失败：' + err.message;
+		}
+
+		loadPlayers();
+		bindInput();
+
+		// ---------- 3D 场景 ----------
+		const canvas = document.getElementById('canvas');
+		const pauseBox = document.getElementById('pause');
+		const radiusInput = document.getElementById('radius');
+		const radiusVal = document.getElementById('radiusVal');
+		const hudPlayer = document.getElementById('hudPlayer');
+
+		const sceneState = {
+			active: false,
+			paused: false,
+			playerName: null,
+			player: null,
+			renderer: null,
+			camera: null,
+			scene: null,
+			meshGroup: null,
+			keys: {},
+			yaw: -45, pitch: 30, distance: 14,
+			dragging: false, lastX: 0, lastY: 0,
+			loopId: null,
+			materialCache: {},
+			blocks: [],
+			types: {},
+			texLoader: null
+		};
+
+		const FACE_DIRS = [
+			[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]
+		];
+		const FACE_TEX = ['side', 'side', 'top', 'bottom', 'side', 'side'];
+
+		function texUrl(texId) {
+			return '/api/tex?tex=' + encodeURIComponent(texId);
+		}
+
+		function initThree() {
+			sceneState.renderer = new THREE.WebGLRenderer({ canvas: canvas });
+			sceneState.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+			sceneState.camera = new THREE.PerspectiveCamera(60, 1, 0.1, 500);
+			sceneState.scene = new THREE.Scene();
+			sceneState.scene.background = new THREE.Color(0x87a7d6);
+			sceneState.texLoader = new THREE.TextureLoader();
+			sceneState.meshGroup = new THREE.Group();
+			sceneState.scene.add(sceneState.meshGroup);
+			resize();
+		}
+
+		function resize() {
+			if (!sceneState.renderer) return;
+			const w = sceneView.clientWidth, h = sceneView.clientHeight;
+			sceneState.renderer.setSize(w, h, false);
+			sceneState.camera.aspect = w / h;
+			sceneState.camera.updateProjectionMatrix();
+		}
+		window.addEventListener('resize', resize);
+
+		function makeMaterial(texId, fallback) {
+			if (!texId) {
+				return new THREE.MeshBasicMaterial({ color: fallback });
+			}
+			const tex = sceneState.texLoader.load(texUrl(texId), function (t) {
+				t.colorSpace = THREE.SRGBColorSpace;
+				t.magFilter = THREE.NearestFilter;
+				t.minFilter = THREE.NearestFilter;
 			});
+			return new THREE.MeshBasicMaterial({ map: tex });
+		}
+
+		function materialsForType(id) {
+			if (sceneState.materialCache[id]) return sceneState.materialCache[id];
+			const type = sceneState.types[id] || {};
+			const fallback = 0x8a8f98;
+			const mats = [
+				makeMaterial(type.side, fallback),
+				makeMaterial(type.side, fallback),
+				makeMaterial(type.top, fallback),
+				makeMaterial(type.bottom, fallback),
+				makeMaterial(type.side, fallback),
+				makeMaterial(type.side, fallback)
+			];
+			sceneState.materialCache[id] = mats;
+			return mats;
+		}
+
+		function buildMesh() {
+			// 清空旧网格
+			while (sceneState.meshGroup.children.length) {
+				const m = sceneState.meshGroup.children.pop();
+				sceneState.meshGroup.remove(m);
+			}
+			const occupied = new Set();
+			sceneState.blocks.forEach(function (b) { occupied.add(b.x + ',' + b.y + ',' + b.z); });
+
+			const geo = new THREE.BoxGeometry(1, 1, 1);
+			const invisible = new THREE.MeshBasicMaterial({ visible: false });
+
+			sceneState.blocks.forEach(function (b) {
+				const mats = materialsForType(b.id);
+				const faceMats = [];
+				for (let f = 0; f < 6; f++) {
+					const d = FACE_DIRS[f];
+					const neighbor = (b.x + d[0]) + ',' + (b.y + d[1]) + ',' + (b.z + d[2]);
+					// 邻接为空气（不在方块集合）才渲染该面；被遮住的面用不可见材质剔除。
+					faceMats.push(occupied.has(neighbor) ? invisible : mats[f]);
+				}
+				const mesh = new THREE.Mesh(geo, faceMats);
+				mesh.position.set(b.x + 0.5, b.y + 0.5, b.z + 0.5);
+				sceneState.meshGroup.add(mesh);
+			});
+		}
+
+		async function loadBlocks(radius) {
+			hudPlayer.textContent = '加载场景…';
+			const r = await fetch('/api/blocks?name=' + encodeURIComponent(sceneState.playerName) + '&radius=' + radius);
+			if (!r.ok) throw new Error('HTTP ' + r.status);
+			const data = await r.json();
+			sceneState.player = data.player;
+			sceneState.types = data.types || {};
+			sceneState.blocks = data.blocks || [];
+			sceneState.materialCache = {};
+			buildMesh();
+			hudPlayer.textContent = sceneState.player.name + ' · 方块 ' + sceneState.blocks.length;
+			updateCamera();
+		}
+
+		function updateCamera() {
+			if (!sceneState.camera || !sceneState.player) return;
+			const p = sceneState.player;
+			const target = new THREE.Vector3(p.x, p.y + 1.6, p.z);
+			const yaw = THREE.MathUtils.degToRad(sceneState.yaw);
+			const pitch = THREE.MathUtils.degToRad(sceneState.pitch);
+			const off = new THREE.Vector3(
+				Math.sin(yaw) * Math.cos(pitch),
+				Math.sin(pitch),
+				Math.cos(yaw) * Math.cos(pitch)
+			).multiplyScalar(sceneState.distance);
+			sceneState.camera.position.copy(target).add(off);
+			sceneState.camera.lookAt(target);
+		}
+
+		async function sendMove() {
+			if (!sceneState.player || sceneState.paused) return;
+			const k = sceneState.keys;
+			const forward = (k['KeyW'] ? 1 : 0) - (k['KeyS'] ? 1 : 0);
+			const strafe = (k['KeyD'] ? 1 : 0) - (k['KeyA'] ? 1 : 0);
+			const jump = !!k['Space'];
+			if (forward === 0 && strafe === 0 && !jump) { updateCamera(); return; }
+			const body = {
+				name: sceneState.playerName,
+				forward: forward, strafe: strafe,
+				yaw: sceneState.yaw, pitch: sceneState.pitch,
+				jump: jump
+			};
+			try {
+				const r = await fetch('/api/move', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify(body)
+				});
+				if (r.ok) sceneState.player = await r.json();
+				updateCamera();
+			} catch (e) { /* 网络抖动忽略，下一帧重试 */ }
+		}
+
+		function loop() {
+			if (!sceneState.active) return;
+			sendMove();
+			if (sceneState.renderer) sceneState.renderer.render(sceneState.scene, sceneState.camera);
+			sceneState.loopId = requestAnimationFrame(loop);
+		}
+
+		function bindInput() {
+			window.addEventListener('keydown', function (e) {
+				if (sceneState.active) {
+					sceneState.keys[e.code] = true;
+					if (e.code === 'Space') e.preventDefault();
+					if (e.code === 'Escape' && document.fullscreenElement) {
+						document.exitFullscreen();
+					}
+				}
+			});
+			window.addEventListener('keyup', function (e) { sceneState.keys[e.code] = false; });
+
+			canvas.addEventListener('pointerdown', function (e) {
+				sceneState.dragging = true;
+				sceneState.lastX = e.clientX;
+				sceneState.lastY = e.clientY;
+				canvas.setPointerCapture(e.pointerId);
+			});
+			canvas.addEventListener('pointermove', function (e) {
+				if (!sceneState.dragging) return;
+				const dx = e.clientX - sceneState.lastX;
+				const dy = e.clientY - sceneState.lastY;
+				sceneState.lastX = e.clientX;
+				sceneState.lastY = e.clientY;
+				sceneState.yaw -= dx * 0.25;
+				sceneState.pitch = Math.max(-80, Math.min(80, sceneState.pitch - dy * 0.25));
+				updateCamera();
+			});
+			canvas.addEventListener('pointerup', function () { sceneState.dragging = false; });
+			canvas.addEventListener('wheel', function (e) {
+				e.preventDefault();
+				sceneState.distance = Math.max(4, Math.min(40, sceneState.distance + e.deltaY * 0.02));
+				updateCamera();
+			}, { passive: false });
+
+			radiusInput.addEventListener('input', function () {
+				radiusVal.textContent = radiusInput.value;
+			});
+			radiusInput.addEventListener('change', function () {
+				loadBlocks(parseInt(radiusInput.value, 10)).catch(function () {});
+			});
+		}
+
+		async function enterScene(name) {
+			sceneState.playerName = name;
+			sceneState.active = true;
+			sceneState.paused = false;
+			sceneView.classList.add('active');
+			document.getElementById('listHeader').style.display = 'none';
+			document.getElementById('listMain').style.display = 'none';
+			pauseBox.classList.remove('active');
+
+			initThree();
+			try {
+				await loadBlocks(parseInt(radiusInput.value, 10));
+			} catch (e) {
+				hudPlayer.textContent = '场景加载失败：' + e.message;
+			}
+			if (document.documentElement.requestFullscreen) {
+				sceneView.requestFullscreen().catch(function () {});
+			}
+			loop();
+		}
+
+		function setPaused(paused) {
+			sceneState.paused = paused;
+			pauseBox.classList.toggle('active', paused);
+		}
+
+		document.addEventListener('fullscreenchange', function () {
+			if (sceneState.active && !document.fullscreenElement) {
+				setPaused(true);
+			}
+		});
+
+		document.getElementById('btnBack').addEventListener('click', exitScene);
+		document.getElementById('btnExit').addEventListener('click', exitScene);
+		document.getElementById('btnResume').addEventListener('click', function () {
+			setPaused(false);
+			if (sceneView.requestFullscreen) sceneView.requestFullscreen().catch(function () {});
+		});
+
+		function exitScene() {
+			sceneState.active = false;
+			if (sceneState.loopId) cancelAnimationFrame(sceneState.loopId);
+			if (document.fullscreenElement) document.exitFullscreen();
+			sceneView.classList.remove('active');
+			document.getElementById('listHeader').style.display = '';
+			document.getElementById('listMain').style.display = '';
+			if (sceneState.renderer) {
+				sceneState.renderer.dispose();
+				sceneState.renderer = null;
+			}
+			sceneState.player = null;
+			loadPlayers();
+		}
 	</script>
 </body>
 </html>
