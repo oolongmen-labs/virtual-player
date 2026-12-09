@@ -4,6 +4,7 @@ import com.oolongmen.virtualplayer.VirtualPlayerMod;
 
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 
 import java.io.IOException;
@@ -28,14 +29,14 @@ public final class WebManager {
 	public static void init() {
 		config = WebConfig.load();
 
-		ServerLifecycleEvents.SERVER_STARTED.register(server -> startHttp());
+		ServerLifecycleEvents.SERVER_STARTED.register(server -> startHttp(server));
 		ServerLifecycleEvents.SERVER_STOPPING.register(server -> stopHttp());
 		ServerPlayConnectionEvents.DISCONNECT.register((handler, srv) -> WHITELIST.onDisconnect(handler.getPlayer()));
 	}
 
-	private static void startHttp() {
+	private static void startHttp(MinecraftServer mc) {
 		try {
-			server = new WebServer(WHITELIST);
+			server = new WebServer(WHITELIST, mc);
 			server.start(config);
 			VirtualPlayerMod.LOGGER.info("Web interface listening on {}:{}", config.host(), config.port());
 		} catch (IOException ex) {
