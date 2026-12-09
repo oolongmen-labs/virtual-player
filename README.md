@@ -5,7 +5,7 @@
 - 环境：服务端模组，仅需安装在专用服务端；客户端无需安装。
 - 加载端：Fabric（Fabric Loader + Fabric API）。
 - 目标版本：Minecraft Java 1.20.1（Java 17）。
-- 当前状态：`0.1.0`，创建 / 查询 / 命令驱动 / 存档落盘 / 上下线与存档恢复 / 物品栏盔甲槽 / Web 面板与回环免授权已在 1.20.1 专用服实测通过。
+- 当前状态：`0.1.0`，创建 / 查询 / 命令驱动 / 存档落盘 / 上下线与存档恢复 / 物品栏盔甲槽 / Web 面板与回环免授权 / 3D 场景视图与键盘操控已在 1.20.1 专用服实测通过。
 
 ## 命令一览
 
@@ -47,7 +47,11 @@
    - **上线（login）**：按索引取档案构造 profile，走 `onPlayerConnect`，内部 `loadPlayerData` 读取 playerdata，恢复物品、装备、位置、血量与经验；不重置生命、位置与 OP。
    - **下线（logout）**：`PlayerManager#remove` 内部先 `savePlayerData` 落盘，再从世界与玩家列表 detach；内存注册表摘除，索引与 playerdata 保留。
    - **彻底移除（remove）**：下线后清除 OP、删除 `.dat` / `.dat_old` 存档并注销索引记录。
-8. **内嵌 Web 面板**：服务端进程内用 JDK 自带 `com.sun.net.httpserver.HttpServer` 起网页服务（不引入第三方 HTTP 依赖），监听地址/端口读自 `config/virtualplayer-web.json`（默认 `0.0.0.0:8080`，改后重启生效）。`GET /` 返回首页按钮卡片，`GET /api/players` 返回虚拟玩家 JSON（名称、UUID、血量、位置、维度、游戏模式）；本期按钮点击为空操作。访问按来源 **IP 白名单**控制：**本机回环地址（`127.0.0.1` / `::1`）始终放行且不写入白名单条目**，其余未授权 IP 一律 `403`。白名单由在线 OP2 真人执行 `/vp web grant` 自助授权自己当前 IP，`/vp web revoke` 撤销；监听 `ServerPlayConnectionEvents.DISCONNECT`，玩家下线后自动移除其授权（同 IP 另有在线授权者则保留）；授权仅存内存，重启清空。
+8. **内嵌 Web 面板与 3D 场景**：服务端进程内用 JDK 自带 `com.sun.net.httpserver.HttpServer` 起网页服务（不引入第三方 HTTP 依赖），监听地址/端口读自 `config/virtualplayer-web.json`（默认 `0.0.0.0:8080`，改后重启生效）。访问按来源 **IP 白名单**控制：**本机回环地址（`127.0.0.1` / `::1`）始终放行且不写入白名单条目**，其余未授权 IP 一律 `403`。白名单由在线 OP2 真人执行 `/vp web grant` 自助授权自己当前 IP，`/vp web revoke` 撤销；监听 `ServerPlayConnectionEvents.DISCONNECT`，玩家下线后自动移除其授权（同 IP 另有在线授权者则保留）；授权仅存内存，重启清空。
+   - **列表与接口**：`GET /` 返回首页（虚拟玩家按钮卡片）；`GET /api/players` 返回在线虚拟玩家 JSON（名称、UUID、血量、位置、维度、游戏模式）；`GET /api/blocks?name=<玩家>&radius=<半径>` 返回该玩家周围立方体范围的非空气方块、类型纹理映射与玩家视角；`GET /api/tex?tex=<完整资源标识>` 下发方块纹理 PNG；`POST /api/move` 接收前端行走 / 跳跃指令并回传更新后的玩家视角。
+   - **场景渲染**：选中一名虚拟玩家后进入 3D 视图，渲染其周围立方体边框内的方块；半径范围 **4–64，默认 16**（边长 `2R+1`，越界钳制）。前端持有全部方块坐标集合，某方向邻接坐标被方块占用即剔除该面（被遮住的面不绘制），配合默认正面剔除；本期 **不计算光照**。贴图取自服务端类路径内的原版及模组资源（`assets/<命名空间>/...`），按方块状态解析 blockstate → model（沿 parent 合并 textures、解析 `#key` 引用）→ 顶 / 底 / 侧面纹理。
+   - **键盘操控与全屏**：进入场景自动请求全屏；全屏后 WASD 前后左右移动、空格跳跃（按住持续行走，方向按相机 yaw 投影），鼠标拖拽旋转视角、滚轮缩放。按下 `ESC` 退出全屏并弹出暂停界面（暂停操控）；暂停界面可继续（重新全屏）或返回列表。
+   - **前端依赖**：Three.js 本地打包在 `web/vendor/three.min.js`，随模组资源一起下发，离线可用，不依赖 CDN。
 
 ## 已实测通过（1.20.1 专用服，离线模式、平坦世界）
 
@@ -75,6 +79,9 @@
 | 回环地址免授权直连 | 白名单为空时本机请求 `GET /` 与 `GET /api/players`（`127.0.0.1`） | 均返回 `200`；回环地址直接放行，且不写入白名单条目。 |
 | 非回环未授权拦截 | 非回环来源的未授权 IP 请求 `GET /` 与 `GET /api/players` | 均返回 `403 Forbidden: IP not authorized`。 |
 | 授权后页面与接口 | 授权后请求 `GET /`、`GET /api/players` | 首页 `200 text/html`；接口 `200` 返回 JSON，含 `name/uuid/health/maxHealth/position/dimension/gameMode`（已创建 Alice 时正确回显其血量、位置与维度）。 |
+| 场景方块与类型纹理 | `GET /api/blocks?name=Alice&radius=6` | 返回方块列表与 `types` 映射；`bedrock` / `dirt` 等完整方块顶 / 底 / 侧面纹理标识均非空（解析 `#all` 引用到具体纹理）；返回半径经钳制在 4–64。 |
+| 纹理 PNG 下发 | `GET /api/tex?tex=minecraft:textures/block/bedrock.png`、`.../grass_block_side.png` | 均 `200 image/png`，返回对应贴图字节；纹理从类路径 `assets/` 资源读取。 |
+| 键盘操控位移 | `POST /api/move`，body `{"name":"Alice","forward":1,"strafe":0,"yaw":0,"pitch":0,"jump":false}` | 返回更新后的玩家视角；前进方向按 yaw=0 投影，位置 z 随之减小；跳跃仅在着地时给予向上初速度。 |
 | Web 命令分支（控制台） | 控制台执行 `vp web grant`、`vp web revoke`、`vp web list` | 前两者报错“该命令必须由在线玩家执行”；`list` 在无授权时提示“当前无已授权 IP”。 |
 
 > 实测提示：悬空高度（无地面）处生成的僵尸会坠落消失导致不掉血；攻击验证需在有地面的出生点旁生成僵尸。
@@ -83,7 +90,8 @@
 
 - **重启上线策略**：索引读取钩子已接线，服务端启动完成时从 `index.json` 还原内存镜像；但按设计重启后**默认下线**，不记忆上次在线状态，也不自动把档案上线，需管理员手动 `/vp login <名称>`。若后续需要“重启后按上次状态自动上线”或“开机即全部上线”，再补在线状态持久化与自动登录逻辑。
 - **无真实网络会话**：皮肤使用默认皮肤，不会同步皮肤包；虚拟玩家不渲染给客户端；它会出现在 Tab 列表与在线玩家计数中（与原版登记行为一致），后续可按需过滤。
-- **Web 面板边界**：白名单授权仅保存在内存，服务端重启后清空，需在线 OP2 真人重新执行 `/vp web grant`；自助授权、下线自动撤销两条链路需真人在线连接与断开，纯服务端命令行环境无法完整触发验证。当前网页仅展示虚拟玩家，按钮点击暂不触发操作。
+- **Web 面板边界**：白名单授权仅保存在内存，服务端重启后清空，需在线 OP2 真人重新执行 `/vp web grant`；自助授权、下线自动撤销两条链路需真人在线连接与断开，纯服务端命令行环境无法完整触发验证。
+- **3D 场景覆盖边界（本期）**：模型解析优先覆盖常见**完整方块**（顶 / 侧 / 底三类纹理）；半砖、楼梯、栅栏、门、台阶等连接 / 非立方体模型，以及 `tintindex` 染色（如草方块绿色）尚未支持，缺失纹理前端退化为纯色；本期不计算光照与透明 / 半透明混合。前端 Three.js 实际渲染效果、鼠标拖拽、全屏与 `ESC` 交互需在真人浏览器回归，服务端命令行环境仅验证后端接口与 JSON 契约。
 - **版本范围**：本版锁定 1.20.1。一份字节码只能稳定对应一个 MC 版本的映射 / API；`fabric.mod.json` 中 `depends.minecraft` 的宽区间只是元数据声明，跨版本运行仍可能因签名、包名、网络包或 NBT 变更报错。现实的最大兼容是一份源码树按临近版本簇分别出 remap jar，版本敏感代码收敛到适配层，逐版本跑验证矩阵。
 
 ## 目录结构
@@ -111,11 +119,16 @@ virtual-player/
     │       ├── WebManager.java               # 门面：挂载启停 / 下线钩子，暴露授权入口
     │       ├── WebConfig.java                # 读取/生成 config/virtualplayer-web.json（host/port）
     │       ├── WebWhitelist.java            # IP 白名单：授权 / 撤销 / 判定（回环免授权）/ 下线移除
-    │       └── WebServer.java               # 内嵌 HttpServer：首页路由 + /api/players JSON
+    │       ├── WebServer.java               # 内嵌 HttpServer：首页 + /api/players /blocks /tex /move 路由
+    │       ├── BlockSceneService.java        # 方块遍历：半径钳制、立方体范围、场景/玩家/纹理 DTO
+    │       ├── BlockTextureResolver.java     # 状态→模型→纹理解析，parent 继承合并与 #key 引用解析
+    │       └── PlayerControllerService.java  # 键盘操控：行走 / 跳跃位移与视角回传
     └── resources/
         ├── fabric.mod.json
         ├── virtualplayer.mixins.json
-        └── web/index.html                    # 网页首页（虚拟玩家按钮卡片，前端拉取 /api/players）
+        └── web/
+            ├── index.html                   # 列表卡片 + 3D 场景视图（面剔除、轨道相机、键盘循环、全屏/ESC 暂停）
+            └── vendor/three.min.js           # 本地打包 Three.js（离线可用，不依赖 CDN）
 ```
 
 ## 构建与测试
@@ -149,6 +162,9 @@ virtual-player/
 - [x] `vp login` / `vp logout` 上下线：下线存档保留，上线从 playerdata 恢复物品/装备/位置/血量/经验
 - [x] 物品栏与盔甲槽与真人一致（主物品栏 36 + 盔甲 4 + 副手 1），NBT 正常序列化
 - [x] Web 回环地址（`127.0.0.1` / `::1`）免授权直连，不写入白名单条目
+- [x] Web 3D 场景：立方体范围方块遍历（半径 4–64，默认 16）、类型纹理映射与纹理 PNG 下发
+- [x] 网页键盘操控：WASD + 空格行走 / 跳跃，鼠标拖拽旋转、滚轮缩放；全屏后 `ESC` 暂停并退出全屏
+- [ ] 半砖 / 楼梯 / 栅栏等连接模型与 `tintindex` 染色、透明混合与光照
 - [ ] 重启后按上次在线状态自动还原（当前策略为重启默认下线，手动登录）
 - [ ] 原版命令兼容补测（`kill`、`op`、`tp`、`gamemode` 全链路回归）
 - [ ] 皮肤与外观适配（后续）
