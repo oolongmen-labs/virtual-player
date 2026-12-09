@@ -5,7 +5,7 @@
 - 环境：服务端模组，仅需安装在专用服务端；客户端无需安装。
 - 加载端：Fabric（Fabric Loader + Fabric API）。
 - 目标版本：Minecraft Java 1.20.1（Java 17）。
-- 当前状态：`0.1.0`，创建 / 查询 / 命令驱动 / 存档落盘已在 1.20.1 专用服实测通过。
+- 当前状态：`0.1.0`，创建 / 查询 / 命令驱动 / 存档落盘 / 上下线与存档恢复 / 物品栏盔甲槽 / Web 面板与回环免授权已在 1.20.1 专用服实测通过。
 
 ## 命令一览
 
@@ -13,7 +13,9 @@
 
 | 命令 | 作用 |
 | --- | --- |
-| `/vp create <名称>` | 在世界出生点创建一名虚拟玩家；初始游戏模式取服务端默认游戏模式，创建时授予 OP，之后可用原版 `op`/`deop` 更改。 |
+| `/vp create <名称>` | 在世界出生点创建一名虚拟玩家并**直接上线**；初始游戏模式取服务端默认游戏模式，创建时授予 OP，之后可用原版 `op`/`deop` 更改。 |
+| `/vp login <名称>` | 把一名已存在（离线）的虚拟玩家重新接入世界上线；从 playerdata 恢复物品、装备、位置、血量与经验等存档，不重置生命/位置/OP。 |
+| `/vp logout <名称>` | 下线一名在线虚拟玩家：先保存数据到 playerdata，再从世界与在线列表移除；索引与存档保留，可随时 `login` 重新上线。 |
 | `/vp player <名称>` | 查询该虚拟玩家的血量、饥饿值、经验等级、游戏模式、位置与 OP 状态。 |
 | `/vp exec <名称> <命令...>` | 以该虚拟玩家自身的命令来源执行命令，等效于在它的聊天框里输入，例如 `/vp exec Steve tp 100 64 200`。 |
 | `/vp remove <名称>` | 彻底移除虚拟玩家：下线实体、清除 OP、删除对应 playerdata 存档（`.dat` / `.dat_old`），并注销内存注册表与持久化索引。 |
@@ -24,7 +26,7 @@
 | `/vp web revoke` | 撤销自己当前 IP 的网页访问授权。 |
 | `/vp web list` | 查看当前已授权的玩家与 IP 白名单列表。 |
 
-**重名规则**：虚拟玩家可以与真人玩家同名（两者 UUID 派生方式不同，存档互不覆盖）；仅禁止虚拟玩家之间重名。创建时若与既有虚拟玩家同名，本次创建不执行并提示重名。
+**重名规则**：虚拟玩家可以与真人玩家同名（两者 UUID 派生方式不同，存档互不覆盖）；仅禁止虚拟玩家之间重名。创建时若与既有虚拟玩家（无论在线还是离线档案）同名，本次创建不执行并提示重名。
 
 补充行为：虚拟玩家外观与特征尽量贴近普通玩家；本体数据走原版 playerdata 序列化，模组侧索引打 `virtual` 标记；原版命令可直接作用于虚拟玩家，例如 `kill`、`op`、`deop`、`tp`、`gamemode`；现阶段不实现虚拟玩家对世界的主动交互，命令驱动除外。
 
@@ -32,17 +34,20 @@
 
 ## 实现机制
 
-1. **玩家实体**：虚拟玩家继承原版 `ServerPlayerEntity`，复用血量、饥饿、经验、背包、位置等完整玩家数据模型；与真人玩家的区别在于不建立真实网络会话。
+1. **玩家实体**：虚拟玩家继承原版 `ServerPlayerEntity`，复用血量、饥饿、经验、位置等完整玩家数据模型；物品栏与真人一致，自带 `PlayerInventory` 的主物品栏（36 槽）、盔甲槽（4 槽）与副手槽（1 槽），访问器 `getInventory()` / `getEquippedStack()` / `equipStack()` / `getArmorItems()` 均可正常使用；与真人玩家的区别在于不建立真实网络会话。
 2. **假连接与正规登记**：用一个空实现的 `ClientConnection`（`VirtualPlayerConnection`，覆写 `disableAutoRead`/`handleDisconnection` 为空操作）顶替原版连接，交给 `PlayerManager#onPlayerConnect` 走正规玩家加入流程。这样实体进入世界实体管理器与玩家子集，命令选择器、计分板与敌对生物目标 AI 都能按普通玩家识别它。
    - 早期方案（手工 `spawnEntity` + `onPlayerConnected` + 手动加玩家列表）会绕过这套流程，实体被标记 `DISCARDED`、`alive=false`，敌对生物无法选中；现已弃用。
 3. **身份与 UUID**：名称须为 3–16 位字母/数字/下划线；UUID 由 `virtualplayer:<名称>` 确定性派生（命名空间隔离），与真人 UUID 派生方式不同，互不覆盖存档；仅拦截虚拟之间重名，允许与在线真人同名。
 4. **权限与命令调度**：`exec` 取虚拟玩家的 `ServerCommandSource`，经原版命令解析器执行传入命令字符串，结果回传给管理员。
 5. **显示前缀**：覆写 `getName()` / `getDisplayName()` / `getPlayerListName()` 返回带蓝色 `[VP]` 前缀的文本，并设置可见实体自定义名作为头顶名牌；原始 profile 名不变。
 6. **环境感知与坐标解析**：`info block` 经 `ServerWorld#getBlockState` 读取方块状态，输出注册表 ID、`StateHolder#getEntries()` 状态属性、亮度与空气判定，方块实体走 `BlockEntity#createNbt()`；`info entity` 按 UUID 在各 `ServerWorld#getEntity` 查找，输出类型、名称、位置、血量与 `Entity#writeNbt`。相对坐标（`~` / `~偏移`）由 `RelPos` 以虚拟玩家位置为锚点自行解析（原版 `StringArgumentType` 的未引号字符集不收 `~`，故坐标合并为一个贪婪字符串后按空格拆分），方块坐标向下取整。`info around` 以玩家碰撞盒 `Box#expand(半径)` 得到方形包围盒，经 `World#getEntitiesByType` 收集实体，排除锚点玩家自身；种类经 `Registries.ENTITY_TYPE#getOrEmpty(Identifier)` 解析，裸名与 `minecraft:` 命名空间均可，查不到则友好报错；结果按到玩家的直线距离升序，逐条回显类型、UUID、绝对坐标与相对分量/距离。
-7. **数据存储**：
-   - 玩家本体（血量、背包、位置等）走原版序列化，落盘到 `world/playerdata/<uuid>.dat`；
-   - 模组侧索引 `virtualplayer/index.json` 记录 `name` / `uuid` / `createdAt` / `virtual` 标记，用于区分虚拟玩家与真人玩家，并为后续重启还原提供依据。
-8. **内嵌 Web 面板**：服务端进程内用 JDK 自带 `com.sun.net.httpserver.HttpServer` 起网页服务（不引入第三方 HTTP 依赖），监听地址/端口读自 `config/virtualplayer-web.json`（默认 `0.0.0.0:8080`，改后重启生效）。`GET /` 返回首页按钮卡片，`GET /api/players` 返回虚拟玩家 JSON（名称、UUID、血量、位置、维度、游戏模式）；本期按钮点击为空操作。访问按客户端 **IP 白名单**控制，未授权一律 `403`。白名单由在线 OP2 真人执行 `/vp web grant` 自助授权自己当前 IP，`/vp web revoke` 撤销；监听 `ServerPlayConnectionEvents.DISCONNECT`，玩家下线后自动移除其授权（同 IP 另有在线授权者则保留）；授权仅存内存，重启清空。
+7. **数据存储与上下线**：
+   - 玩家本体（血量、背包、盔甲、位置、经验等）走原版序列化，落盘到 `world/playerdata/<uuid>.dat`；
+   - 模组侧索引 `virtualplayer/index.json` 记录 `name` / `uuid` / `createdAt` / `virtual` 标记，用于区分虚拟玩家与真人玩家。服务端启动完成时（`SERVER_STARTED`）读取索引还原内存镜像；重启后在线表为空，**不会**把档案自动上线，需手动 `/vp login`。
+   - **上线（login）**：按索引取档案构造 profile，走 `onPlayerConnect`，内部 `loadPlayerData` 读取 playerdata，恢复物品、装备、位置、血量与经验；不重置生命、位置与 OP。
+   - **下线（logout）**：`PlayerManager#remove` 内部先 `savePlayerData` 落盘，再从世界与玩家列表 detach；内存注册表摘除，索引与 playerdata 保留。
+   - **彻底移除（remove）**：下线后清除 OP、删除 `.dat` / `.dat_old` 存档并注销索引记录。
+8. **内嵌 Web 面板**：服务端进程内用 JDK 自带 `com.sun.net.httpserver.HttpServer` 起网页服务（不引入第三方 HTTP 依赖），监听地址/端口读自 `config/virtualplayer-web.json`（默认 `0.0.0.0:8080`，改后重启生效）。`GET /` 返回首页按钮卡片，`GET /api/players` 返回虚拟玩家 JSON（名称、UUID、血量、位置、维度、游戏模式）；本期按钮点击为空操作。访问按来源 **IP 白名单**控制：**本机回环地址（`127.0.0.1` / `::1`）始终放行且不写入白名单条目**，其余未授权 IP 一律 `403`。白名单由在线 OP2 真人执行 `/vp web grant` 自助授权自己当前 IP，`/vp web revoke` 撤销；监听 `ServerPlayConnectionEvents.DISCONNECT`，玩家下线后自动移除其授权（同 IP 另有在线授权者则保留）；授权仅存内存，重启清空。
 
 ## 已实测通过（1.20.1 专用服，离线模式、平坦世界）
 
@@ -56,13 +61,19 @@
 | 同名虚拟玩家拦截 | 对已存在的 `Alice` 再次 `vp create Alice` | 提示“同名虚拟玩家已存在”，本次创建不执行，在线列表仍只有一名。 |
 | 名称前缀显示 | 观察加入消息、`/list` 与命令回显 | 显示为蓝色 `[VP] Alice`；原始 profile 名仍为 `Alice`。 |
 | 彻底移除虚拟玩家 | `vp remove Bob` | 在线列表归零、查询提示未找到；`playerdata/` 下 `.dat` 与 `.dat_old` 均删除，索引为 `[]`，OP 列表清空。 |
+| 物品栏与盔甲槽就位 | 控制台 `give Alice minecraft:diamond 16`、`give Alice minecraft:diamond_helmet 1`，再 `vp info entity Alice <UUID>` | 主物品栏槽 0 为 16 钻石、槽 1 为钻石头盔；`PlayerInventory` 主物品栏 / 盔甲 / 副手槽结构与真人一致，NBT `Inventory` 正常序列化。 |
+| 下线保留存档 | `vp logout Alice`，查看 `world/playerdata/` 与索引 | 在线列表移除；`playerdata/<UUID>.dat` 与 `virtualplayer/index.json` 均保留；重复 `vp logout Alice` 提示“未找到在线虚拟玩家”。 |
+| 上线恢复存档 | `vp login Alice`，再 `vp info entity Alice <UUID>` | 物品（16 钻石 + 头盔）、位置、血量 20.0 从 playerdata 原样恢复；重复 `vp login Alice` 提示“该虚拟玩家已在线”。 |
+| 重启后默认下线 | 保存关服后重启服务端，`GET /api/players` | 重启后在线列表为空（索引档案不自动上线）；索引与存档仍保留，`vp login Alice` 再次上线后物品/位置/血量完整恢复。 |
+| 离线重名拦截 | `vp logout Alice` 后再次 `vp create Alice` | 提示“同名虚拟玩家已存在”，创建不执行，在线列表仍为空。 |
 | 方块信息（绝对 / 相对 / 偏移） | `vp info block Alice 0 -61 0`、`vp info block Alice ~ ~ ~`、`vp info block Alice ~ ~-1 ~` | 绝对与相对坐标均定位到地面 `minecraft:grass_block`；`~ ~ ~` 锚定玩家所在方块，`~ ~-1 ~` 定位脚下方块；输出属性 `snowy=false`、亮度 0、空气判定。 |
 | 实体信息（玩家分支） | `vp info entity Alice <Alice UUID>` | 类型 `minecraft:player`、名称带 `[VP]` 前缀、位置、`Is player: true`、血量 20.0/20.0，并输出完整玩家 NBT。 |
 | 实体信息（生物分支） | 先 `summon zombie 1 -61 1`，取 UUID 后 `vp info entity Alice <zombie UUID>` | 类型 `minecraft:zombie`、名称 `Zombie`、位置、`Is player: false`、当前血量与完整实体 NBT；非法 UUID、不存在实体、坐标段数不足均有友好报错。 |
 | 周围实体全量查询 | `summon` 两只僵尸、一只羊后 `vp info around Alice 10` | 列出全部 3 只实体，按直线距离由近到远；每条含种类、UUID、绝对位置（含维度）、相对 `dx/dy/dz` 与距离；锚点玩家自身不计入。 |
 | 周围实体按种类过滤 | `vp info around Alice 10 zombie`、`vp info around Alice 10 minecraft:sheep` | 裸名与带命名空间两种写法均生效：僵尸分支仅返回僵尸，`minecraft:sheep` 仅返回羊；不存在种类、非法半径、不存在玩家均有友好报错。 |
-| Web 服务启动监听 | 服务端启动日志 | 输出 `Web interface listening on 0.0.0.0:<port>`；首页与接口按 IP 白名单放行。 |
-| 未授权访问拦截 | 未授权 IP 请求 `GET /` 与 `GET /api/players` | 均返回 `403 Forbidden: IP not authorized`。 |
+| Web 服务启动监听 | 服务端启动日志 | 输出 `Web interface listening on 0.0.0.0:<port>`；首页与接口按来源 IP 白名单放行。 |
+| 回环地址免授权直连 | 白名单为空时本机请求 `GET /` 与 `GET /api/players`（`127.0.0.1`） | 均返回 `200`；回环地址直接放行，且不写入白名单条目。 |
+| 非回环未授权拦截 | 非回环来源的未授权 IP 请求 `GET /` 与 `GET /api/players` | 均返回 `403 Forbidden: IP not authorized`。 |
 | 授权后页面与接口 | 授权后请求 `GET /`、`GET /api/players` | 首页 `200 text/html`；接口 `200` 返回 JSON，含 `name/uuid/health/maxHealth/position/dimension/gameMode`（已创建 Alice 时正确回显其血量、位置与维度）。 |
 | Web 命令分支（控制台） | 控制台执行 `vp web grant`、`vp web revoke`、`vp web list` | 前两者报错“该命令必须由在线玩家执行”；`list` 在无授权时提示“当前无已授权 IP”。 |
 
@@ -70,7 +81,7 @@
 
 ## 已知限制与预留项
 
-- **重启自动还原（预留）**：`index.json` 的读取钩子与服务端启停挂载尚未接线；当前玩家数据已随 playerdata 落盘，但重启后不会自动以在线虚拟玩家身份重新登录，留待下一版实现。
+- **重启上线策略**：索引读取钩子已接线，服务端启动完成时从 `index.json` 还原内存镜像；但按设计重启后**默认下线**，不记忆上次在线状态，也不自动把档案上线，需管理员手动 `/vp login <名称>`。若后续需要“重启后按上次状态自动上线”或“开机即全部上线”，再补在线状态持久化与自动登录逻辑。
 - **无真实网络会话**：皮肤使用默认皮肤，不会同步皮肤包；虚拟玩家不渲染给客户端；它会出现在 Tab 列表与在线玩家计数中（与原版登记行为一致），后续可按需过滤。
 - **Web 面板边界**：白名单授权仅保存在内存，服务端重启后清空，需在线 OP2 真人重新执行 `/vp web grant`；自助授权、下线自动撤销两条链路需真人在线连接与断开，纯服务端命令行环境无法完整触发验证。当前网页仅展示虚拟玩家，按钮点击暂不触发操作。
 - **版本范围**：本版锁定 1.20.1。一份字节码只能稳定对应一个 MC 版本的映射 / API；`fabric.mod.json` 中 `depends.minecraft` 的宽区间只是元数据声明，跨版本运行仍可能因签名、包名、网络包或 NBT 变更报错。现实的最大兼容是一份源码树按临近版本簇分别出 remap jar，版本敏感代码收敛到适配层，逐版本跑验证矩阵。
@@ -88,18 +99,18 @@ virtual-player/
 └── src/main/
     ├── java/com/oolongmen/virtualplayer/
     │   ├── VirtualPlayerMod.java            # 模组入口（注册表 + 命令初始化 + Web 初始化）
-    │   ├── command/VirtualPlayerCommand.java # Brigadier 命令树 vp create/player/exec/remove/info(block/entity/around)/web(grant/revoke/list)
+    │   ├── command/VirtualPlayerCommand.java # Brigadier 命令树 vp create/login/logout/player/exec/remove/info(block/entity/around)/web(grant/revoke/list)
     │   ├── command/RelPos.java               # 相对/绝对坐标解析（~ 锚定虚拟玩家）
     │   ├── player/
     │   │   ├── VirtualPlayer.java           # 继承 ServerPlayerEntity 的虚拟玩家实体（带 [VP] 前缀）
     │   │   ├── VirtualPlayerConnection.java # 空实现的假 ClientConnection
-    │   │   ├── VirtualPlayerFactory.java    # 名称校验、UUID 派生、登记与彻底移除
-    │   │   └── VirtualPlayerRegistry.java   # 内存名/UUID 注册表
-    │   ├── storage/VirtualPlayerIndex.java  # virtualplayer/index.json 持久化索引
+    │   │   ├── VirtualPlayerFactory.java    # 名称校验、UUID 派生、登记、上线/下线/彻底移除
+    │   │   └── VirtualPlayerRegistry.java   # 内存名/UUID 注册表；启动时挂载索引读取钩子
+    │   ├── storage/VirtualPlayerIndex.java  # virtualplayer/index.json 持久化索引（在线/离线档案均可按名查询）
     │   └── web/
     │       ├── WebManager.java               # 门面：挂载启停 / 下线钩子，暴露授权入口
     │       ├── WebConfig.java                # 读取/生成 config/virtualplayer-web.json（host/port）
-    │       ├── WebWhitelist.java            # IP 白名单：授权 / 撤销 / 判定 / 下线移除
+    │       ├── WebWhitelist.java            # IP 白名单：授权 / 撤销 / 判定（回环免授权）/ 下线移除
     │       └── WebServer.java               # 内嵌 HttpServer：首页路由 + /api/players JSON
     └── resources/
         ├── fabric.mod.json
@@ -134,7 +145,11 @@ virtual-player/
 - [x] 相对坐标 `~` / `~偏移` 锚定虚拟玩家位置，支持绝对坐标与偏移解析
 - [x] `vp info around` 周围实体查询（范围方形包围盒、可选种类过滤、类型/UUID/绝对/相对位置与距离，按距离排序）
 - [x] 内嵌 Web 面板：进程内 HttpServer + 首页按钮卡片 + `/api/players` JSON，IP 白名单自助授权（grant/revoke/list），下线自动撤销
-- [ ] 重启后自动还原在线虚拟玩家（索引读取钩子接线）
+- [x] 持久化索引启动加载（`SERVER_STARTED` 读取 `index.json`）；重启后默认下线，不自动上线
+- [x] `vp login` / `vp logout` 上下线：下线存档保留，上线从 playerdata 恢复物品/装备/位置/血量/经验
+- [x] 物品栏与盔甲槽与真人一致（主物品栏 36 + 盔甲 4 + 副手 1），NBT 正常序列化
+- [x] Web 回环地址（`127.0.0.1` / `::1`）免授权直连，不写入白名单条目
+- [ ] 重启后按上次在线状态自动还原（当前策略为重启默认下线，手动登录）
 - [ ] 原版命令兼容补测（`kill`、`op`、`tp`、`gamemode` 全链路回归）
 - [ ] 皮肤与外观适配（后续）
 - [ ] 多版本构建与验证矩阵
