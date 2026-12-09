@@ -2,6 +2,7 @@ package com.oolongmen.virtualplayer;
 
 import com.oolongmen.virtualplayer.command.VirtualPlayerCommand;
 import com.oolongmen.virtualplayer.player.VirtualPlayerRegistry;
+import com.oolongmen.virtualplayer.web.WebManager;
 
 import net.fabricmc.api.ModInitializer;
 
@@ -23,6 +24,7 @@ public class VirtualPlayerMod implements ModInitializer {
 	public void onInitialize() {
 		VirtualPlayerRegistry.init();
 		VirtualPlayerCommand.register();
+		WebManager.init();
 
 		LOGGER.info("Virtual Player mod loaded (server-side, Minecraft 1.20.1).");
 	}
