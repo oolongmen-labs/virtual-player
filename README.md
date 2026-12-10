@@ -2,6 +2,8 @@
 
 服务端专用（Dedicated Server）Fabric 模组：在专用服务器上由管理员通过命令创建、查看并驱动一批虚拟玩家。
 
+> 本文件为双语：上半为中文，English version below；更新日志只保留中文，放在文件最末尾。
+
 - 环境：服务端模组，仅需安装在专用服务端；客户端无需安装。
 - 加载端：Fabric（Fabric Loader + Fabric API）。
 - 目标版本：Minecraft Java 1.20.1（Java 17）。
@@ -192,7 +194,158 @@ virtual-player/
 
 MIT。
 
-## 更新日志
+---
+
+# Virtual Player (English)
+
+A dedicated-server-only Fabric mod: administrators create, inspect and drive virtual players on a dedicated Minecraft server with commands.
+
+- Environment: server-side mod, installed on the dedicated server only; clients do not need it.
+- Loader: Fabric (Fabric Loader + Fabric API).
+- Target: Minecraft Java 1.20.1 (Java 17).
+- Status: `0.1.0`. Creation / lookup / command driving / save persistence / login-logout with save restore / inventory and armour slots / web panel with loopback exemption / 3D scene view with keyboard control have all been verified on a real 1.20.1 dedicated server.
+
+> Chinese version above, English version here. The changelog is kept in Chinese only, at the end of this file.
+
+## Command reference
+
+Every mod command requires OP (permission level 2 and above); the command root is `vp`.
+
+| Command | Effect |
+| --- | --- |
+| `/vp create <name>` | Creates a virtual player at the world spawn and **brings it online immediately**; the initial gamemode is the server default, OP is granted on creation and can be changed later with vanilla `op`/`deop`. |
+| `/vp login <name>` | Reconnects an existing (offline) virtual player to the world; restores items, equipment, position, health and experience from playerdata without resetting health, position or OP. |
+| `/vp logout <name>` | Takes an online virtual player offline: saves data to playerdata, then removes it from the world and the online list; index and save are kept, `login` brings it back at any time. |
+| `/vp player <name>` | Reports health, hunger, XP level, gamemode, position and OP state. |
+| `/vp exec <name> <command...>` | Runs a command from that virtual player's own command source, equivalent to typing it in its chat box, e.g. `/vp exec Steve tp 100 64 200`. |
+| `/vp remove <name>` | Removes the virtual player entirely: takes it offline, clears OP, deletes its playerdata (`.dat` / `.dat_old`) and unregisters both the in-memory registry and the persisted index. |
+| `/vp info block <name> <x y z>` | Reads block data at a position: block ID, state properties, light level, whether it is air; block entity NBT when present. Absolute and relative coordinates both work, `~` / `~<offset>` anchor on the virtual player (`~ ~ ~` is the block it stands in). |
+| `/vp info entity <name> <uuid>` | Reads entity data by UUID: type, display name, position and dimension, whether it is a player, mob health; plus entity NBT. Searches the anchor player's world first, then every other dimension. |
+| `/vp info around <name> <radius> [type]` | Lists entities around the virtual player; without a type it returns everything in range, with a type (bare `zombie` or namespaced `minecraft:zombie`) it filters. Each line prints type, UUID, absolute position (with dimension) and relative offset (`dx/dy/dz` plus straight-line distance), sorted nearest first. The range is a square bounding box. |
+| `/vp web grant` | Self-service authorisation: adds your current IP to the web whitelist (needs OP level 2 and must be run by an online real player). |
+| `/vp web revoke` | Revokes web access for your current IP. |
+| `/vp web list` | Shows the currently authorised players and IP whitelist. |
+
+**Name rules**: a virtual player may share a name with a real player (the UUIDs are derived differently, so saves never overwrite each other); only virtual-to-virtual duplicates are rejected. Creating a name that already exists as a virtual player — online or offline — is refused with a duplicate-name hint.
+
+Additional behaviour: a virtual player looks and behaves as close to a normal player as possible; its body is serialised through vanilla playerdata and the mod index carries a `virtual` marker; vanilla commands work on it directly (`kill`, `op`, `deop`, `tp`, `gamemode`); this version does not implement autonomous world interaction beyond command driving.
+
+**Name prefix**: the raw name inside `GameProfile` stays plain text (commands, UUID and saves depend on it); only the display layer returns text with a blue `[VP]` prefix. Covered: chat and command feedback, the tab list, join/leave and death messages; the overhead name tag is emitted best-effort through the entity custom name (client-rendered, not guaranteed on every client).
+
+## How it works
+
+1. **Player entity**: the virtual player extends vanilla `ServerPlayerEntity`, reusing the full player data model (health, hunger, experience, position). Inventory matches a real player: `PlayerInventory` main slots (36), armour (4) and offhand (1), with `getInventory()` / `getEquippedStack()` / `equipStack()` / `getArmorItems()` all working. The only difference from a real player is that no real network session is established.
+2. **Fake connection and proper registration**: an empty `ClientConnection` (`VirtualPlayerConnection`, with `disableAutoRead`/`handleDisconnection` overridden as no-ops) stands in for the vanilla connection and is handed to `PlayerManager#onPlayerConnect`, which runs the normal join flow. The entity therefore lands in the world entity manager and the player subset, so command selectors, scoreboards and hostile-mob target AI all treat it as an ordinary player.
+   - The earlier approach (manual `spawnEntity` + `onPlayerConnected` + hand-adding to the player list) bypassed that flow: the entity was marked `DISCARDED`, `alive=false`, and mobs could not target it. It has been removed.
+3. **Identity and UUID**: names must be 3–16 characters of letters/digits/underscore; the UUID is derived deterministically from `virtualplayer:<name>` (namespace-isolated), which differs from real-player derivation so saves never collide; only virtual duplicates are blocked, sharing a name with an online real player is allowed.
+4. **Permissions and command dispatch**: `exec` takes the virtual player's `ServerCommandSource` and runs the given string through the vanilla parser, returning the result to the administrator.
+5. **Display prefix**: overrides `getName()` / `getDisplayName()` / `getPlayerListName()` to return text with the blue `[VP]` prefix and sets a visible custom name for the overhead tag; the raw profile name is untouched.
+6. **World inspection and coordinate parsing**: `info block` reads the state via `ServerWorld#getBlockState` and prints registry ID, `StateHolder#getEntries()` properties, light level and the air check, with block entities going through `BlockEntity#createNbt()`; `info entity` looks up by UUID in every `ServerWorld#getEntity` and prints type, name, position, health and `Entity#writeNbt`. Relative coordinates (`~` / `~offset`) are parsed by `RelPos` anchored on the virtual player (vanilla `StringArgumentType` does not accept `~`, so the coordinates are merged into one greedy string and split on spaces), with block coordinates floored. `info around` builds a square box from the player's collider via `Box#expand(radius)`, collects entities through `World#getEntitiesByType`, excludes the anchor player, resolves the type through `Registries.ENTITY_TYPE#getOrEmpty(Identifier)` (bare or `minecraft:` both accepted, friendly error when unknown) and prints results sorted by distance.
+7. **Persistence and online/offline**:
+   - The player body (health, inventory, armour, position, experience, …) uses vanilla serialisation into `world/playerdata/<uuid>.dat`;
+   - the mod index `virtualplayer/index.json` records `name` / `uuid` / `createdAt` / a `virtual` flag to tell virtual players from real ones. On `SERVER_STARTED` the index rebuilds the in-memory mirror; after a restart the online list is empty and profiles are **not** brought online automatically — use `/vp login`.
+   - **login**: builds a profile from the index, goes through `onPlayerConnect`, whose internal `loadPlayerData` reads playerdata and restores items, equipment, position, health and experience; health, position and OP are not reset.
+   - **logout**: `PlayerManager#remove` saves playerdata first, then detaches the entity from the world and the player list; the in-memory registry entry is removed while index and playerdata stay.
+   - **remove**: after logout it clears OP, deletes `.dat` / `.dat_old` and unregisters the index record.
+8. **Embedded web panel and 3D scene**: the server process starts a web service with the JDK's own `com.sun.net.httpserver.HttpServer` (no third-party HTTP dependency); host and port come from `config/virtualplayer-web.json` (default `0.0.0.0:8080`, restart to apply changes). Access is controlled by an **IP whitelist**: **loopback addresses (`127.0.0.1` / `::1`) are always allowed and never written into the whitelist**, every other unauthorised IP gets `403`. An online OP2 real player authorises their current IP with `/vp web grant` and revokes it with `/vp web revoke`; `ServerPlayConnectionEvents.DISCONNECT` removes the authorisation when that player disconnects (kept if another online player still holds the same IP). Grants are memory-only and cleared on restart.
+   - **Pages and endpoints**: `GET /` serves the landing page (virtual player cards); `GET /api/players` returns online virtual players as JSON (name, UUID, health, position, dimension, gamemode); `GET /api/blocks?name=<player>&radius=<r>` returns non-air blocks in the cube around the player plus the block-type texture map and the player view; `GET /api/tex?tex=<full resource id>` serves a block texture PNG; `POST /api/move` accepts walk / jump input from the front end and returns the updated view.
+   - **Scene rendering**: selecting a virtual player opens the 3D view and renders blocks inside a cube around it; radius **4–64, default 16** (edge length `2R+1`, clamped). The front end keeps the full coordinate set and drops a face whenever the neighbouring coordinate is occupied, combined with default back-face culling; **lighting is not computed** in this version. Textures come from vanilla and mod resources on the server classpath (`assets/<namespace>/...`), resolved per block state: blockstate → model (merging `textures` along `parent`, resolving `#key` references) → top / bottom / side texture.
+   - **Keyboard control and fullscreen**: entering the scene requests fullscreen; WASD moves, space jumps (holding keeps walking, direction projected from camera yaw), dragging rotates, the wheel zooms. `ESC` leaves fullscreen and opens a pause screen (controls suspended) that can resume or return to the list.
+   - **Front-end dependencies**: Three.js is bundled locally at `web/vendor/three.min.js`, shipped with the mod, works offline, no CDN.
+
+## Verified (1.20.1 dedicated server, offline mode, flat world)
+
+| Check | Server-side equivalent command / action | Result |
+| --- | --- | --- |
+| Created and registered by vanilla | `vp create TestSteve` | `/list` shows `TestSteve`; diagnostics `alive=true`, `world.players=true`, `playerManager.list=true`, no `DISCARDED`. |
+| Data lookup | `vp player TestSteve` | Health 20.0/20.0, hunger 20, XP 0, survival, spawn position, OP=true. |
+| Position after exec teleport | `vp exec TestSteve tp 100 64 200`, then `vp player TestSteve` | Position becomes `100.5 / 64.0 / 200.5`. |
+| Hostile mob targets and kills with vanilla AI | `time set night`, `summon zombie 1.5 -60 1.5` next to the spawn ground, wait, then `vp player TestSteve` | Health `20.0 → 17.5 → 0.0`; the zombie locks on through vanilla target AI, no mob-side patch. |
+| Player data written | `save-all`, then inspect `world/playerdata/` | `6183cf46-58ef-3d88-bf6f-dba82c984f79.dat` written; `virtualplayer/index.json` persisted too. |
+| Duplicate virtual name blocked | `vp create Alice` again for an existing `Alice` | Reports that a virtual player of that name exists, nothing is created, the online list still has one entry. |
+| Name prefix | Watch join message, `/list` and command feedback | Shows blue `[VP] Alice`; raw profile name stays `Alice`. |
+| Full removal | `vp remove Bob` | Online list empty, lookup reports not found; both `.dat` and `.dat_old` deleted, index `[]`, OP list cleared. |
+| Inventory and armour slots | Console `give Alice minecraft:diamond 16`, `give Alice minecraft:diamond_helmet 1`, then `vp info entity Alice <UUID>` | Main slot 0 has 16 diamonds, slot 1 the helmet; `PlayerInventory` main/armour/offhand layout matches a real player and NBT `Inventory` serialises correctly. |
+| Logout keeps the save | `vp logout Alice`, inspect `world/playerdata/` and the index | Removed from the online list; playerdata and index both kept; repeating `vp logout Alice` reports no such online player. |
+| Login restores the save | `vp login Alice`, then `vp info entity Alice <UUID>` | Items (16 diamonds + helmet), position and health 20.0 restored from playerdata; repeating `vp login Alice` reports it is already online. |
+| Offline after restart | Save, stop, restart, `GET /api/players` | Online list is empty (profiles are not auto-logged-in); index and saves remain, `vp login Alice` restores items/position/health completely. |
+| Offline duplicate blocked | `vp logout Alice`, then `vp create Alice` | Reports the virtual player exists, nothing created, online list still empty. |
+| Block info (absolute / relative / offset) | `vp info block Alice 0 -61 0`, `vp info block Alice ~ ~ ~`, `vp info block Alice ~ ~-1 ~` | Absolute and relative both find `minecraft:grass_block`; `~ ~ ~` anchors on the player's block, `~ ~-1 ~` on the block below; reports `snowy=false`, light 0, air check. |
+| Entity info (player branch) | `vp info entity Alice <Alice UUID>` | Type `minecraft:player`, name with `[VP]` prefix, position, `Is player: true`, health 20.0/20.0, full player NBT. |
+| Entity info (mob branch) | `summon zombie 1 -61 1`, then `vp info entity Alice <zombie UUID>` | Type `minecraft:zombie`, name `Zombie`, position, `Is player: false`, health and full entity NBT; invalid UUID, missing entity and too-few coordinate segments all give friendly errors. |
+| Around, unfiltered | `summon` two zombies and a sheep, then `vp info around Alice 10` | Lists all three, nearest first; each line has type, UUID, absolute position (with dimension), relative `dx/dy/dz` and distance; the anchor player is excluded. |
+| Around, filtered by type | `vp info around Alice 10 zombie`, `vp info around Alice 10 minecraft:sheep` | Bare and namespaced both work: the zombie run returns only zombies, `minecraft:sheep` only the sheep; unknown type, invalid radius and unknown player all give friendly errors. |
+| Web service listens | Server startup log | Prints `Web interface listening on 0.0.0.0:<port>`; page and endpoints follow the IP whitelist. |
+| Loopback without authorisation | With an empty whitelist, request `GET /` and `GET /api/players` from `127.0.0.1` | Both `200`; loopback is allowed directly and never written into the whitelist. |
+| Non-loopback unauthorised blocked | Unauthorised non-loopback `GET /` and `GET /api/players` | Both `403 Forbidden: IP not authorized`. |
+| Page and endpoints after authorisation | After granting, `GET /` and `GET /api/players` | Landing page `200 text/html`; API `200` with JSON containing `name/uuid/health/maxHealth/position/dimension/gameMode` (correct for Alice when created). |
+| Scene blocks and type textures | `GET /api/blocks?name=Alice&radius=6` | Returns the block list and `types` map; top/bottom/side texture ids for full blocks such as `bedrock` and `dirt` are non-empty (`#all` resolved); radius clamped to 4–64. |
+| Texture PNG served | `GET /api/tex?tex=minecraft:textures/block/bedrock.png`, `.../grass_block_side.png` | Both `200 image/png` with the texture bytes, read from classpath `assets/`. |
+| Keyboard movement | `POST /api/move` with `{"name":"Alice","forward":1,"strafe":0,"yaw":0,"pitch":0,"jump":false}` | Returns the updated view; forward projected at yaw=0 decreases z; jumping only applies upward velocity when grounded. |
+| Web command branch (console) | Run `vp web grant`, `vp web revoke`, `vp web list` from the console | The first two report the command must be run by an online player; `list` reports no authorised IP. |
+
+> Testing note: a zombie summoned in mid-air (no ground) falls out of the world and never deals damage; spawn it next to the ground at the spawn point.
+
+## Known limitations and reserved work
+
+- **Restart policy**: the index hook is wired and rebuilds the in-memory mirror on `SERVER_STARTED`, but by design a restart leaves everything **offline**: the last online state is not remembered and no profile is auto-logged-in, so an admin runs `/vp login <name>`. Persisting online state and auto-login can be added later if needed.
+- **No real network session**: the skin is the default skin and skin packs are not synced; the virtual player is not rendered to clients; it does appear in the tab list and the online player count (consistent with vanilla registration) and can be filtered later.
+- **Web panel boundaries**: whitelist grants are memory-only and cleared on restart, so an online OP2 real player must run `/vp web grant` again; both self-service grant and revoke-on-disconnect need a real client connecting and disconnecting, a pure console environment cannot exercise them end to end.
+- **3D scene coverage (this version)**: model resolution covers common **full blocks** (top / side / bottom textures); connected or non-cube models (slabs, stairs, fences, doors) and `tintindex` colouring (e.g. the green grass tint) are not supported yet and fall back to flat colour; no lighting and no transparency blending. Actual Three.js rendering, dragging, fullscreen and `ESC` need a real browser regression — the console environment only verifies the backend API and JSON contract.
+- **Version scope**: this version is pinned to 1.20.1. One set of bytecode maps to one MC version's mappings/API; the wide `depends.minecraft` range in `fabric.mod.json` is metadata only, and running across versions can still break on signatures, package names, packets or NBT. Realistically the best compatibility is one source tree producing remapped jars per adjacent version cluster, with version-sensitive code isolated in an adapter layer and a per-version verification matrix.
+
+## Repository layout
+
+```
+virtual-player/
+├── build.gradle
+├── settings.gradle
+├── gradle.properties
+├── README.md
+├── .gitignore
+├── LICENSE
+└── src/main/
+    ├── java/com/oolongmen/virtualplayer/
+    │   ├── VirtualPlayerMod.java            # mod entry (registry + commands + web init)
+    │   ├── command/VirtualPlayerCommand.java # Brigadier tree: vp create/login/logout/player/exec/remove/info/web
+    │   ├── command/RelPos.java               # relative/absolute coordinate parsing (~ anchored on the virtual player)
+    │   ├── player/
+    │   │   ├── VirtualPlayer.java           # ServerPlayerEntity subclass with the [VP] prefix
+    │   │   ├── VirtualPlayerConnection.java # empty fake ClientConnection
+    │   │   ├── VirtualPlayerFactory.java    # name check, UUID derivation, registration, login/logout/remove
+    │   │   └── VirtualPlayerRegistry.java   # in-memory name/UUID registry; index hook on startup
+    │   ├── storage/VirtualPlayerIndex.java  # virtualplayer/index.json (online and offline profiles by name)
+    │   └── web/
+    │       ├── WebManager.java               # facade: start/stop, logout hook, authorisation entry points
+    │       ├── WebConfig.java                # config/virtualplayer-web.json (host/port)
+    │       ├── WebWhitelist.java             # IP whitelist: grant / revoke / check (loopback exempt) / drop on logout
+    │       ├── WebServer.java                # embedded HttpServer: landing page + /api/players /blocks /tex /move
+    │       ├── BlockSceneService.java        # block walk: radius clamp, cube range, scene/player/texture DTOs
+    │       ├── BlockTextureResolver.java     # state → model → texture, parent merge and #key resolution
+    │       └── PlayerControllerService.java  # keyboard control: walk / jump movement and view response
+    └── resources/
+        ├── fabric.mod.json
+        ├── virtualplayer.mixins.json
+        └── web/
+            ├── index.html                   # player cards + 3D view (face culling, orbit camera, key loop, fullscreen/ESC pause)
+            └── vendor/three.min.js           # bundled Three.js (offline, no CDN)
+```
+
+## Build and test
+
+- Build: Loom `1.19.7` needs Gradle ≥ 9.8 (verified on 9.8.2) and a JDK 25 build JVM; the compile target is Java 17.
+
+  ```bash
+  JAVA_HOME=<jdk25> gradle build --console=plain --no-configuration-cache
+  ```
+
+- Running a dedicated server: the direct start script is `run/direct-server.sh` (working directory `run/`); append commands to `run/cmd.in` to inject them into the server, output in `run/direct.log`.
+
+---
+
+## 更新日志（仅中文）
+
+- 2026-12-11：README 改为中英双语（中文在前、英文在后），更新日志只保留中文并放在文件末尾。
 
 - 2026-12-10：新增 `docs/STATUS.md`：按「产物 → 传输 / 服务 → 消费端」拆分 7 条链路并标注四态状态（✅ 已实现 / 🟡 待实机 / 🟠 部分 / ⛔ 未实现），附 P0 / P1 / P2 真人客户端 / 浏览器实机清单与空实测记录表；文档索引表补登该文档。
 - 2026-12-10：补文档机制：新增「文档索引」与维护约定；更新日志固定到文档末尾，只保留最近 20 条，多出的归档到 `docs/CHANGELOG_ARCHIVE.md`。
