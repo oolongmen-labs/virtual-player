@@ -69,7 +69,7 @@ Brigadier 命令树 + RelPos 坐标解析 ──[服务端读取世界 / 实体]
 
 | 环节 | 状态 | 说明 / 证据 |
 |---|---|---|
-| `create` / `login` / `logout` / `player` / `exec` / `remove` | ✅ 已实现 | 命令分支与输出均在专用服实测（README 命令一览与实测表） |
+| `create` / `login` / `logout` / `player` / `exec` / `remove` | ✅ 已实现 | 命令分支与输出均在专用服实测（`docs/COMMANDS.md` 命令表与 README 实测表） |
 | `info block`：ID / 状态属性 / 亮度 / 空气 / 方块实体 NBT，绝对 + 相对坐标 | ✅ 已实现 | 绝对与 `~ ~ ~`、`~ ~-1 ~` 均定位到地面 `grass_block`，属性 `snowy=false`（README「方块信息」） |
 | `info entity`：类型 / 名称 / 位置 / 血量 / NBT，多维度兜底 | ✅ 已实现 | 玩家分支与生物分支均实测；非法 UUID、不存在实体、坐标段数不足有友好报错（README「实体信息」两分支） |
 | `info around`：方形包围盒、可选种类过滤、按距离排序 | ✅ 已实现 | 全量 3 实体按距离升序；裸名与 `minecraft:` 命名空间过滤均生效；非法半径 / 不存在玩家友好报错（README「周围实体」两条） |
