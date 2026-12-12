@@ -1,6 +1,7 @@
 package com.oolongmen.virtualplayer;
 
 import com.oolongmen.virtualplayer.command.VirtualPlayerCommand;
+import com.oolongmen.virtualplayer.player.ChunkTicketService;
 import com.oolongmen.virtualplayer.player.VirtualPlayerRegistry;
 import com.oolongmen.virtualplayer.web.WebManager;
 
@@ -23,6 +24,7 @@ public class VirtualPlayerMod implements ModInitializer {
 	@Override
 	public void onInitialize() {
 		VirtualPlayerRegistry.init();
+		ChunkTicketService.init();
 		VirtualPlayerCommand.register();
 		WebManager.init();
 

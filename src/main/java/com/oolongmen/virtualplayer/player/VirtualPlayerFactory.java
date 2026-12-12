@@ -84,6 +84,8 @@ public final class VirtualPlayerFactory {
 
 		VirtualPlayerRegistry.register(player);
 		VirtualPlayerIndex.record(server, player);
+		// 补区块票据：假连接不发包，原版的玩家票据路径不会触发，这里直接把周围区块拉起来。
+		ChunkTicketService.track(player);
 
 		VirtualPlayerMod.LOGGER.info("[diag] {} world.players={} playerManager.list={} alive={} spectator={}",
 				name, world.getPlayers().contains(player),
@@ -119,6 +121,8 @@ public final class VirtualPlayerFactory {
 		playerManager.onPlayerConnect(connection, player);
 
 		VirtualPlayerRegistry.register(player);
+		// 从 playerdata 恢复后按当前位置补票据（登录点可能离开出生点范围）。
+		ChunkTicketService.track(player);
 
 		VirtualPlayerMod.LOGGER.info("虚拟玩家已上线 / virtual player logged in: {}", profile.getName());
 		return player;
@@ -129,6 +133,8 @@ public final class VirtualPlayerFactory {
 	 */
 	public static void logout(MinecraftServer server, VirtualPlayer player) {
 		PlayerManager playerManager = server.getPlayerManager();
+		// 先撤区块票据，再下线，避免下线后票据留在区块管理器里。
+		ChunkTicketService.untrack(server, player.getUuid());
 		// remove 内部先 savePlayerData 落盘，再 detach、从世界与玩家列表移除。
 		playerManager.remove(player);
 		VirtualPlayerRegistry.unregister(player);
@@ -144,6 +150,8 @@ public final class VirtualPlayerFactory {
 		GameProfile profile = player.getGameProfile();
 		UUID uuid = player.getUuid();
 
+		// 彻底移除前先撤票据，否则记录会挂在已删除的 UUID 上。
+		ChunkTicketService.untrack(server, uuid);
 		// 下线并保存玩家数据（原版 savePlayerData 写 .dat）。
 		playerManager.remove(player);
 		// 移除 OP 权限。
