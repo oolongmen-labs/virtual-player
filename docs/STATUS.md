@@ -140,7 +140,24 @@ Loom / Yarn / fabric.mod.json / mixins ──[编译 + 专用服加载]──> �
 | 锁定 MC 1.20.1 单版本 | 🟠 部分 | 一份字节码只稳定对应 1.20.1 映射 / API；跨版本未验证（README「版本范围」） |
 | 多版本构建与验证矩阵 | ⛔ 未实现 | README 预留项 |
 
----
+### 8. 区块加载链路
+
+```
+虚拟玩家位置 ──[ChunkTicketService.track()]──┬─> 加载票 virtual_player_load（半径 view-distance + 1）
+                                            └─> 实体刻票 virtual_player_tick（半径 min(simulation-distance, view-distance-1) + 2）
+                                              → ServerChunkManager#addTicket → 区块 FULL / ENTITY_TICKING
+每 tick 末比对区块与维度，位置变化即撤旧票、下新票；logout / remove 撤票
+```
+
+| 环节 | 状态 | 说明 / 证据 |
+|---|---|---|
+| 原版真人玩家的区块加载 | ✅ 已实现（原版行为） | `ServerPlayNetworkHandler` 收到移动 / 传送包后调 `ServerChunkManager#updatePosition` → `ThreadedAnvilChunkStorage#updatePosition`，按 `view-distance` 下发加载票据、按 `simulation-distance` 下发刻实体票据 |
+| 虚拟玩家的区块票据（加载自身周围区块） | ✅ 已实现（服务端已跑过） | `player/ChunkTicketService`：以玩家 UUID 为票据参数新增两种私有票据类型（`virtual_player_load` / `virtual_player_tick`），在 `VirtualPlayerFactory.create/login` 与每 tick 末（`ServerTickEvents.END_SERVER_TICK`）下发 / 重算，`logout/remove` 撤票。等级按 `level = 33 - radius` 换算：加载票半径 `view-distance + 1` → 等级 `32 - view`（`view-distance` 内方块刻，`view-distance + 1` 仍 FULL）；实体刻票半径 `min(simulation-distance, view-distance - 1) + 2` → 等级 `31 - sim`（实体刻范围 = simulation-distance，且不会把方块刻推出 view-distance） |
+| 实测：虚拟玩家所在区块是否加载 | ✅ 已实现（已实测） | 2026-12-12 专用服（`view-distance=10`、`simulation-distance=10`、flat）：`vp login ChunkProbe` → `vp exec ChunkProbe tp 80000 -60 80000`，日志 `[chunk] ... 下发票据 at [5000, 5000]：加载等级=22 ... 刻等级=22`；随后 `setblock 80000 -58 80000 sand` 返回 `Changed the block at 80000, -58, 80000`（修复前同命令返回 `That position is not loaded`） |
+| 实测：加载与刻的半径边界 | ✅ 已实现（已实测） | 中心 80000（chunk 5000）：距离 10 的 `80160 -55` 放沙，沙落到 `80160 -60`（方块刻）；距离 11 的 `80176 -55` 放沙，5 秒后仍是 `sand`（已加载不出刻）；距离 12 的 `80192` 直接报 `That position is not loaded`（未加载） |
+| 实测：实体刻半径 | ✅ 已实现（已实测） | `summon falling_block 80003 -55` 落地成 `sand`（距离 3 实体刻）；`summon falling_block 80160 -50` 悬停在 `-50`（距离 10 超出实体刻半径 `simulation-distance - 1`）；`execute as @e[type=falling_block] run data get entity @s Pos` 可复现 |
+| 实测：位置变化与撤票 | ✅ 已实现（已实测） | `tp 60000 -60 60000` 后日志重新打印 `下发票据 at [3750, 3750]`，同点 `setblock` 成功；`vp logout ChunkProbe` 后 `60000 -58` 与 `40000 -58` 均回落 `That position is not loaded`；`vp remove ChunkProbe` 后同理 |
+| 实测：随机刻（作物生长） | 🟡 待实机 | 专用服对照组（出生点 `0 -60 0` 小麦、`40 -61 0` 泥土）在 `randomTickSpeed=200` 下同样 10 秒无变化，说明该沙箱 flat 世界不产生可观测随机刻，无法据此判定；需真人客户端在真实存档看作物 / 树苗生长 |
 
 ## 二、实机测试清单
 
@@ -166,6 +183,7 @@ Loom / Yarn / fabric.mod.json / mixins ──[编译 + 专用服加载]──> �
 - [ ] 返回列表再进入另一名玩家：旧网格与材质缓存被清空，新玩家场景正确刷新
 - [ ] 半砖 / 楼梯 / 栅栏 / 门 / 台阶等非立方体与未染色方块：缺失纹理退化为纯色且页面不崩
 - [ ] 敌对生物锁定虚拟玩家的客户端观感：目标跟随、血量下降直到死亡
+- [ ] 真实存档里虚拟玩家附近的作物 / 树苗生长、熔炉烧炼、红石推进（沙箱专用服观测不到随机刻，只能在真实存档看）
 - [ ] 命令回显的 `[VP]` 前缀在聊天框颜色与文本正确
 - [ ] 不同浏览器（Chrome / Edge）WebGL 上下文、全屏 API 与指针 / 滚轮事件兼容
 - [ ] 多人在线时，同 IP 第二名玩家授权不被第一名下线误删
@@ -183,4 +201,4 @@ Loom / Yarn / fabric.mod.json / mixins ──[编译 + 专用服加载]──> �
 
 | 日期 | 环境（MC 版本 / 浏览器 / 是否真人在线） | 结果 | 备注 |
 |---|---|---|---|
-| | | | |
+| 2026-12-12 | MC 1.20.1 专用服（flat，`view-distance=10`、`simulation-distance=10`、无真人在线） | 通过 | 区块加载链路：`tp` 到 80000 后同点 `setblock` 成功；距离 10 方块刻、距离 11 只加载不刻、距离 12 不加载；实体刻在距离 3 落地、距离 10 悬停；`logout` / `remove` 后票据释放。随机刻因沙箱环境无法观测，未计入 |

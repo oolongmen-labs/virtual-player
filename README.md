@@ -7,7 +7,7 @@
 - 环境：服务端模组，仅需安装在专用服务端；客户端无需安装。
 - 加载端：Fabric（Fabric Loader + Fabric API）。
 - 目标版本：Minecraft Java 1.20.1（Java 17）。
-- 当前状态：`0.1.0`，创建 / 查询 / 命令驱动 / 存档落盘 / 上下线与存档恢复 / 物品栏盔甲槽 / Web 面板与回环免授权 / 3D 场景视图与键盘操控已在 1.20.1 专用服实测通过。
+- 当前状态：`0.1.0`，创建 / 查询 / 命令驱动 / 存档落盘 / 上下线与存档恢复 / 物品栏盔甲槽 / Web 面板与回环免授权 / 3D 场景视图与键盘操控、按 `view-distance` / `simulation-distance` 的区块加载与刻已在 1.20.1 专用服实测通过。
 
 ## 文档索引
 
@@ -72,6 +72,12 @@
    - **场景渲染**：选中一名虚拟玩家后进入 3D 视图，渲染其周围立方体边框内的方块；半径范围 **4–64，默认 16**（边长 `2R+1`，越界钳制）。前端持有全部方块坐标集合，某方向邻接坐标被方块占用即剔除该面（被遮住的面不绘制），配合默认正面剔除；本期 **不计算光照**。贴图取自服务端类路径内的原版及模组资源（`assets/<命名空间>/...`），按方块状态解析 blockstate → model（沿 parent 合并 textures、解析 `#key` 引用）→ 顶 / 底 / 侧面纹理。
    - **键盘操控与全屏**：进入场景自动请求全屏；全屏后 WASD 前后左右移动、空格跳跃（按住持续行走，方向按相机 yaw 投影），鼠标拖拽旋转视角、滚轮缩放。按下 `ESC` 退出全屏并弹出暂停界面（暂停操控）；暂停界面可继续（重新全屏）或返回列表。
    - **前端依赖**：Three.js 本地打包在 `web/vendor/three.min.js`，随模组资源一起下发，离线可用，不依赖 CDN。
+9. **区块加载与刻**：真人玩家的区块加载由网络层驱动（`ServerPlayNetworkHandler` 收到移动 / 传送包 → `ServerChunkManager#updatePosition`），虚拟玩家的假连接不发包，这条路径永远不会触发，因此由 `player/ChunkTicketService` 直接补票据，等价还原 `server.properties` 的口径：
+   - **加载票**（私有类型 `virtual_player_load`）：半径 `view-distance + 1`，换算等级 `32 - view-distance`。于是 `view-distance` 内的区块生成、方块刻与红石工作，到 `view-distance + 1` 仍保持 FULL（已加载但不出刻），与真人玩家维持的范围一致；
+   - **实体刻票**（`virtual_player_tick`）：半径 `min(simulation-distance, view-distance - 1) + 2`，换算等级 `31 - simulation-distance`。实体刻范围等于 `simulation-distance`，上限取 `view-distance - 1` 是为了不让实体票把方块刻推出 `view-distance`；
+   - **参数隔离**：两种票据参数取玩家 UUID、类型独立命名，不与真人的 `PLAYER` 票据混算，重复下发不叠加；经 `ServerChunkManager#addTicket(type, pos, radius, arg)` / `removeTicket(...)` 下发与撤销，会同步登记进 `simulationDistanceTracker`，因此 `shouldTickBlocks` / `shouldTickEntities` 判定正确；
+   - **生命周期**：`create` / `login` 后立即下发；`ServerTickEvents.END_SERVER_TICK` 每 tick 末比对维度与区块坐标，变化（`/tp`、`vp exec tp`、网页 `/api/move`）即撤旧票下新票；`logout` / `remove` 先撤票再下线，`SERVER_STOPPED` 清空本地记录；
+   - **日志**：下发票据时打印 `[chunk] <名称> 下发票据 at [cx, cz]：加载等级=..（view-distance=..），刻等级=..（simulation-distance=..）`，便于核对等级换算。
 
 ## 已实测通过（1.20.1 专用服，离线模式、平坦世界）
 
@@ -103,6 +109,10 @@
 | 纹理 PNG 下发 | `GET /api/tex?tex=minecraft:textures/block/bedrock.png`、`.../grass_block_side.png` | 均 `200 image/png`，返回对应贴图字节；纹理从类路径 `assets/` 资源读取。 |
 | 键盘操控位移 | `POST /api/move`，body `{"name":"Alice","forward":1,"strafe":0,"yaw":0,"pitch":0,"jump":false}` | 返回更新后的玩家视角；前进方向按 yaw=0 投影，位置 z 随之减小；跳跃仅在着地时给予向上初速度。 |
 | Web 命令分支（控制台） | 控制台执行 `vp web grant`、`vp web revoke`、`vp web list` | 前两者报错“该命令必须由在线玩家执行”；`list` 在无授权时提示“当前无已授权 IP”。 |
+| 虚拟玩家所在区块加载 | `vp login ChunkProbe` → `vp exec ChunkProbe tp 80000 -60 80000` → `setblock 80000 -58 80000 minecraft:sand` | 日志 `[chunk] ChunkProbe 下发票据 at [5000, 5000]：加载等级=22（view-distance=10），刻等级=22（simulation-distance=10）`；`setblock` 返回 `Changed the block at 80000, -58, 80000`（修复前为 `That position is not loaded`）。 |
+| 加载 / 刻半径边界 | 中心 80000：`setblock 80160 -55 80160 sand`（距离 10）、`setblock 80176 -55 80176 sand`（距离 11）、`setblock 80192 -55 80192 sand`（距离 12） | 距离 10 的沙落到 `80160 -60`（方块刻）；距离 11 的沙 10 秒后仍在 `-55`（已加载不出刻）；距离 12 报 `That position is not loaded`（未加载）。 |
+| 实体刻半径 | `summon minecraft:falling_block 80003 -55 80003`、`summon minecraft:falling_block 80160 -50 80160`，再 `execute as @e[type=minecraft:falling_block] run data get entity @s Pos` | 距离 3 的下落实体落地成 `sand`；距离 10 的实体长期悬停在 `-50`（超出实体刻半径 `simulation-distance - 1`），证明实体刻按 simulation-distance 生效。 |
+| 位移跟随与撤票 | `tp 60000 -60 60000` 后同点 `setblock`；再 `vp logout ChunkProbe`、`vp remove ChunkProbe` 后重复 `setblock` | 位移后日志重新打印 `下发票据 at [3750, 3750]`，`setblock` 成功；下线 / 移除后 `60000 -58` 与 `40000 -58` 均回落 `That position is not loaded`，票据已释放。 |
 
 > 实测提示：悬空高度（无地面）处生成的僵尸会坠落消失导致不掉血；攻击验证需在有地面的出生点旁生成僵尸。
 
@@ -112,6 +122,7 @@
 - **无真实网络会话**：皮肤使用默认皮肤，不会同步皮肤包；虚拟玩家不渲染给客户端；它会出现在 Tab 列表与在线玩家计数中（与原版登记行为一致），后续可按需过滤。
 - **Web 面板边界**：白名单授权仅保存在内存，服务端重启后清空，需在线 OP2 真人重新执行 `/vp web grant`；自助授权、下线自动撤销两条链路需真人在线连接与断开，纯服务端命令行环境无法完整触发验证。
 - **3D 场景覆盖边界（本期）**：模型解析优先覆盖常见**完整方块**（顶 / 侧 / 底三类纹理）；半砖、楼梯、栅栏、门、台阶等连接 / 非立方体模型，以及 `tintindex` 染色（如草方块绿色）尚未支持，缺失纹理前端退化为纯色；本期不计算光照与透明 / 半透明混合。前端 Three.js 实际渲染效果、鼠标拖拽、全屏与 `ESC` 交互需在真人浏览器回归，服务端命令行环境仅验证后端接口与 JSON 契约。
+- **区块票据的范围口径**：加载按 `view-distance`、刻按 `simulation-distance`，与真人玩家一致；但不支持「下线 / 重启后仍常驻加载」（forceload 式），虚拟玩家离线时周围区块随原版规则卸载。另外实体刻半径上限取 `view-distance - 1`，因此 `simulation-distance` 大于 `view-distance - 1` 时会被压到该上限。沙箱专用服观测不到随机刻（对照组出生点小麦同样不生长），作物 / 树苗生长需真人客户端在真实存档确认。
 - **版本范围**：本版锁定 1.20.1。一份字节码只能稳定对应一个 MC 版本的映射 / API；`fabric.mod.json` 中 `depends.minecraft` 的宽区间只是元数据声明，跨版本运行仍可能因签名、包名、网络包或 NBT 变更报错。现实的最大兼容是一份源码树按临近版本簇分别出 remap jar，版本敏感代码收敛到适配层，逐版本跑验证矩阵。
 
 ## 目录结构
@@ -133,6 +144,7 @@ virtual-player/
     │   │   ├── VirtualPlayer.java           # 继承 ServerPlayerEntity 的虚拟玩家实体（带 [VP] 前缀）
     │   │   ├── VirtualPlayerConnection.java # 空实现的假 ClientConnection
     │   │   ├── VirtualPlayerFactory.java    # 名称校验、UUID 派生、登记、上线/下线/彻底移除
+    │   │   ├── ChunkTicketService.java      # 区块票据：按 view-distance / simulation-distance 下发与撤销
     │   │   └── VirtualPlayerRegistry.java   # 内存名/UUID 注册表；启动时挂载索引读取钩子
     │   ├── storage/VirtualPlayerIndex.java  # virtualplayer/index.json 持久化索引（在线/离线档案均可按名查询）
     │   └── web/
@@ -184,6 +196,7 @@ virtual-player/
 - [x] Web 回环地址（`127.0.0.1` / `::1`）免授权直连，不写入白名单条目
 - [x] Web 3D 场景：立方体范围方块遍历（半径 4–64，默认 16）、类型纹理映射与纹理 PNG 下发
 - [x] 网页键盘操控：WASD + 空格行走 / 跳跃，鼠标拖拽旋转、滚轮缩放；全屏后 `ESC` 暂停并退出全屏
+- [x] 区块加载与刻：按 `server.properties` 的 `view-distance` / `simulation-distance` 为虚拟玩家下发私有票据，位移自动跟随、下线 / 移除自动撤票
 - [ ] 半砖 / 楼梯 / 栅栏等连接模型与 `tintindex` 染色、透明混合与光照
 - [ ] 重启后按上次在线状态自动还原（当前策略为重启默认下线，手动登录）
 - [ ] 原版命令兼容补测（`kill`、`op`、`tp`、`gamemode` 全链路回归）
@@ -203,7 +216,7 @@ A dedicated-server-only Fabric mod: administrators create, inspect and drive vir
 - Environment: server-side mod, installed on the dedicated server only; clients do not need it.
 - Loader: Fabric (Fabric Loader + Fabric API).
 - Target: Minecraft Java 1.20.1 (Java 17).
-- Status: `0.1.0`. Creation / lookup / command driving / save persistence / login-logout with save restore / inventory and armour slots / web panel with loopback exemption / 3D scene view with keyboard control have all been verified on a real 1.20.1 dedicated server.
+- Status: `0.1.0`. Creation / lookup / command driving / save persistence / login-logout with save restore / inventory and armour slots / web panel with loopback exemption / 3D scene view with keyboard control, and chunk loading / ticking per `view-distance` / `simulation-distance`, have all been verified on a real 1.20.1 dedicated server.
 
 > Chinese version above, English version here. The changelog is kept in Chinese only, at the end of this file.
 
@@ -252,6 +265,12 @@ Additional behaviour: a virtual player looks and behaves as close to a normal pl
    - **Scene rendering**: selecting a virtual player opens the 3D view and renders blocks inside a cube around it; radius **4–64, default 16** (edge length `2R+1`, clamped). The front end keeps the full coordinate set and drops a face whenever the neighbouring coordinate is occupied, combined with default back-face culling; **lighting is not computed** in this version. Textures come from vanilla and mod resources on the server classpath (`assets/<namespace>/...`), resolved per block state: blockstate → model (merging `textures` along `parent`, resolving `#key` references) → top / bottom / side texture.
    - **Keyboard control and fullscreen**: entering the scene requests fullscreen; WASD moves, space jumps (holding keeps walking, direction projected from camera yaw), dragging rotates, the wheel zooms. `ESC` leaves fullscreen and opens a pause screen (controls suspended) that can resume or return to the list.
    - **Front-end dependencies**: Three.js is bundled locally at `web/vendor/three.min.js`, shipped with the mod, works offline, no CDN.
+9. **Chunk loading and ticking**: a real player's chunk loading is driven by the network layer (`ServerPlayNetworkHandler` receives move / teleport packets → `ServerChunkManager#updatePosition`). The virtual player's fake connection never sends packets, so that path never fires; `player/ChunkTicketService` issues tickets directly instead, mirroring `server.properties`:
+   - **Load ticket** (private type `virtual_player_load`): radius `view-distance + 1`, i.e. level `32 - view-distance`, so chunks within `view-distance` generate, block-tick and run redstone while chunks one ring further stay FULL (loaded, not ticking) — the same footprint a real player keeps;
+   - **Entity ticket** (`virtual_player_tick`): radius `min(simulation-distance, view-distance - 1) + 2`, i.e. level `31 - simulation-distance`. The entity-ticking radius equals `simulation-distance`; capping it at `view-distance - 1` keeps the entity ticket from pushing block ticking past `view-distance`;
+   - **Isolation**: both tickets use the player UUID as their argument and private type names, so they never merge with a real player's `PLAYER` tickets and re-issuing does not stack; they are added and removed through `ServerChunkManager#addTicket(type, pos, radius, arg)` / `removeTicket(...)`, which also updates `simulationDistanceTracker`, so `shouldTickBlocks` / `shouldTickEntities` behave correctly;
+   - **Lifecycle**: issued right after `create` / `login`; every server tick compares dimension and chunk position and re-issues on change (`/tp`, `vp exec tp`, the web `/api/move`); `logout` / `remove` withdraw tickets before going offline; `SERVER_STOPPED` clears the local record;
+   - **Logging**: each issuance prints `[chunk] <name> 下发票据 at [cx, cz]：加载等级=..（view-distance=..），刻等级=..（simulation-distance=..）` so the level mapping is checkable.
 
 ## Verified (1.20.1 dedicated server, offline mode, flat world)
 
@@ -283,6 +302,10 @@ Additional behaviour: a virtual player looks and behaves as close to a normal pl
 | Texture PNG served | `GET /api/tex?tex=minecraft:textures/block/bedrock.png`, `.../grass_block_side.png` | Both `200 image/png` with the texture bytes, read from classpath `assets/`. |
 | Keyboard movement | `POST /api/move` with `{"name":"Alice","forward":1,"strafe":0,"yaw":0,"pitch":0,"jump":false}` | Returns the updated view; forward projected at yaw=0 decreases z; jumping only applies upward velocity when grounded. |
 | Web command branch (console) | Run `vp web grant`, `vp web revoke`, `vp web list` from the console | The first two report the command must be run by an online player; `list` reports no authorised IP. |
+| Chunk around the virtual player loads | `vp login ChunkProbe` → `vp exec ChunkProbe tp 80000 -60 80000` → `setblock 80000 -58 80000 minecraft:sand` | Log `[chunk] ChunkProbe 下发票据 at [5000, 5000]：加载等级=22（view-distance=10），刻等级=22（simulation-distance=10）`; `setblock` returns `Changed the block at 80000, -58, 80000` (it was `That position is not loaded` before the fix). |
+| Load / tick radius boundary | Around 80000: `setblock 80160 -55 80160 sand` (distance 10), `setblock 80176 -55 80176 sand` (distance 11), `setblock 80192 -55 80192 sand` (distance 12) | The distance-10 sand falls to `80160 -60` (block ticks); the distance-11 sand is still at `-55` after 10 s (loaded, not ticking); distance 12 reports `That position is not loaded`. |
+| Entity ticking radius | `summon minecraft:falling_block 80003 -55 80003`, `summon minecraft:falling_block 80160 -50 80160`, then `execute as @e[type=minecraft:falling_block] run data get entity @s Pos` | The distance-3 falling block lands as `sand`; the distance-10 entity keeps hovering at `-50` (beyond the `simulation-distance - 1` entity radius), proving entity ticking follows simulation distance. |
+| Tickets follow movement and are released | `tp 60000 -60 60000` then `setblock` at the new spot; after `vp logout ChunkProbe` / `vp remove ChunkProbe` repeat `setblock` | After the teleport the log prints `下发票据 at [3750, 3750]` again and `setblock` succeeds; after logout / removal both `60000 -58` and `40000 -58` fall back to `That position is not loaded`, so the tickets are gone. |
 
 > Testing note: a zombie summoned in mid-air (no ground) falls out of the world and never deals damage; spawn it next to the ground at the spawn point.
 
@@ -292,6 +315,7 @@ Additional behaviour: a virtual player looks and behaves as close to a normal pl
 - **No real network session**: the skin is the default skin and skin packs are not synced; the virtual player is not rendered to clients; it does appear in the tab list and the online player count (consistent with vanilla registration) and can be filtered later.
 - **Web panel boundaries**: whitelist grants are memory-only and cleared on restart, so an online OP2 real player must run `/vp web grant` again; both self-service grant and revoke-on-disconnect need a real client connecting and disconnecting, a pure console environment cannot exercise them end to end.
 - **3D scene coverage (this version)**: model resolution covers common **full blocks** (top / side / bottom textures); connected or non-cube models (slabs, stairs, fences, doors) and `tintindex` colouring (e.g. the green grass tint) are not supported yet and fall back to flat colour; no lighting and no transparency blending. Actual Three.js rendering, dragging, fullscreen and `ESC` need a real browser regression — the console environment only verifies the backend API and JSON contract.
+- **Chunk ticket scope**: loading follows `view-distance` and ticking follows `simulation-distance`, same as a real player, but there is no forceload-style persistence — when a virtual player is offline its surroundings unload with vanilla rules. The entity radius is capped at `view-distance - 1`, so a larger `simulation-distance` is clamped to that. The sandbox dedicated server cannot produce observable random ticks (a control wheat crop at spawn did not grow either), so crop / sapling growth still needs a real client and a real save.
 - **Version scope**: this version is pinned to 1.20.1. One set of bytecode maps to one MC version's mappings/API; the wide `depends.minecraft` range in `fabric.mod.json` is metadata only, and running across versions can still break on signatures, package names, packets or NBT. Realistically the best compatibility is one source tree producing remapped jars per adjacent version cluster, with version-sensitive code isolated in an adapter layer and a per-version verification matrix.
 
 ## Repository layout
@@ -313,6 +337,7 @@ virtual-player/
     │   │   ├── VirtualPlayer.java           # ServerPlayerEntity subclass with the [VP] prefix
     │   │   ├── VirtualPlayerConnection.java # empty fake ClientConnection
     │   │   ├── VirtualPlayerFactory.java    # name check, UUID derivation, registration, login/logout/remove
+    │   │   ├── ChunkTicketService.java      # chunk tickets: issue / revoke per view-distance and simulation-distance
     │   │   └── VirtualPlayerRegistry.java   # in-memory name/UUID registry; index hook on startup
     │   ├── storage/VirtualPlayerIndex.java  # virtualplayer/index.json (online and offline profiles by name)
     │   └── web/
@@ -344,6 +369,10 @@ virtual-player/
 ---
 
 ## 更新日志（仅中文）
+
+- 2026-12-12：修复虚拟玩家**不加载所在区块**的问题。新增 `player/ChunkTicketService`：按 `server.properties` 的口径下发两种私有票据——加载票（半径 `view-distance + 1` → 等级 `32 - view-distance`）与实体刻票（半径 `min(simulation-distance, view-distance - 1) + 2` → 等级 `31 - simulation-distance`），`create` / `login` 立即下发、每 tick 末按区块与维度变化重算、`logout` / `remove` 撤票。专用服实测：`tp` 到 80000 后同点 `setblock` 由 `That position is not loaded` 变为 `Changed the block`；距离 10 方块刻、距离 11 只加载不刻、距离 12 不加载；实体刻在距离 3 落地、距离 10 悬停。同步更新 `docs/STATUS.md` 链路 8 与实测记录表。
+
+- 2026-12-12：实测确认修复前虚拟玩家**一个区块都不加载**：假连接不发移动 / 传送包，原版 `ServerPlayNetworkHandler → ServerChunkManager#updatePosition` 这条票据路径不会触发；`setblock` 在虚拟玩家脚下返回 `That position is not loaded`，`forceload` 对照可写入。此条作为修复前的取证记录保留。
 
 - 2026-12-11：README 改为中英双语（中文在前、英文在后），更新日志只保留中文并放在文件末尾。
 
