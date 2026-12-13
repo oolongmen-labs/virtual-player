@@ -1,5 +1,15 @@
 # gradle
 .gradle/
+
+# 构建目录：只放行 remapJar（build/libs/*.jar），中间件、devlibs 与 sources 仍忽略
+**/build/**
+!**/build/libs/
+**/build/libs/*
+!**/build/libs/*.jar
+**/build/libs/*-sources.jar
+**/build/libs/*-javadoc.jar
+**/build/libs/*-dev-shadow.jar
+**/build/libs/*-shadow.jar
 out/
 classes/
 

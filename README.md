@@ -152,8 +152,11 @@ virtual-player/
 - 构建：Loom `1.19.7` 要求 Gradle ≥ 9.8（实测 9.8.2）、构建 JVM 25；编译目标 Java 17。
 
   ```bash
-  JAVA_HOME=<jdk25> gradle build --console=plain --no-configuration-cache
+  JAVA_HOME=<jdk25> ./gradlew build --console=plain --no-configuration-cache
   ```
+
+- 仓库现已自带 wrapper（Gradle 9.8.2），不必再依赖机器上的 `gradle` 命令。
+- **`build/libs/virtualplayer-0.1.0.jar` 直接入库**：`.gitignore` 只忽略编译中间件、`build/devlibs` 与 `*-sources.jar`，改完代码构建一次并提交，GitHub 上随时能下到最新 jar。
 
 - 运行专用服：直连启动脚本位于 `run/direct-server.sh`（工作目录 `run/`）；向 `run/cmd.in` 追加命令即可注入服务端，输出见 `run/direct.log`。
 
@@ -327,14 +330,19 @@ virtual-player/
 - Build: Loom `1.19.7` needs Gradle ≥ 9.8 (verified on 9.8.2) and a JDK 25 build JVM; the compile target is Java 17.
 
   ```bash
-  JAVA_HOME=<jdk25> gradle build --console=plain --no-configuration-cache
+  JAVA_HOME=<jdk25> ./gradlew build --console=plain --no-configuration-cache
   ```
+
+- The repo now ships its own wrapper (Gradle 9.8.2), so a system-wide `gradle` is no longer required.
+- **`build/libs/virtualplayer-0.1.0.jar` is committed**: only compiler intermediates, `build/devlibs` and `*-sources.jar` stay ignored, so the repo always carries the latest downloadable jar.
 
 - Running a dedicated server: the direct start script is `run/direct-server.sh` (working directory `run/`); append commands to `run/cmd.in` to inject them into the server, output in `run/direct.log`.
 
 ---
 
 ## 更新日志（仅中文）
+
+- 2026-12-13：模块 jar 入库 + 补 wrapper。`.gitignore` 原先已把 `build/` 整体放行（裸奔），现改为只放行 `build/libs/*.jar`，中间件、`build/devlibs`、`*-sources.jar` 仍忽略，并首次提交 `virtualplayer-0.1.0.jar`；同时用 Gradle 9.8.2 生成了仓库自己的 `gradlew` / `gradlew.bat`（此前只能靠系统 `gradle`），README 构建命令随之改为 `./gradlew`。
 
 - 2026-12-12：命令清单从 README 拆出，统一维护到 `docs/COMMANDS.md`（中英双语：命令表、名称与重名规则、名称前缀、命令副作用），README 只留一句指向；文档索引与目录结构同步补登。
 
